@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">VoiceFlow</string>
+    <string name="accessibility_service_label">VoiceFlow Floating Dictation</string>
+    <string name="accessibility_service_description">Detects when a text field or keyboard opens so VoiceFlow can show its floating mic button and insert transcribed or refined text directly at your cursor.</string>
+</resources>
