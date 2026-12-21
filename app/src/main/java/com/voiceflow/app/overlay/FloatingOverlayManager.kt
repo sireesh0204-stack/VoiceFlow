@@ -270,9 +270,9 @@ class FloatingOverlayManager(
 
     private fun positionCompactOrb(view: RadialOrbitView, params: WindowManager.LayoutParams, imeTopPx: Int?) {
         val (screenW, screenH) = screenDimensions()
-        // Generous 3D shadow & breathing-ripple headroom around the sleek 60dp x 38dp 3D pill
-        val widthPx = view.dp(96f).roundToInt()
-        val heightPx = view.dp(74f).roundToInt()
+        // Generous 3D shadow & 4s/4s breathing-aura headroom so the halo NEVER clips at window bounds
+        val widthPx = view.dp(118f).roundToInt()
+        val heightPx = view.dp(96f).roundToInt()
         val cfg = settings.current
 
         val anchorBottom = imeTopPx ?: (screenH - view.dp(96f).roundToInt())
@@ -296,8 +296,8 @@ class FloatingOverlayManager(
         if (!isAttached) return
 
         val (screenW, screenH) = screenDimensions()
-        val topSafe = statusBarHeightPx() + view.dp(46f)
-        val edgeMargin = view.dp(10f)
+        val topSafe = statusBarHeightPx() + view.dp(48f)
+        val edgeMargin = view.dp(14f)
 
         val satellitesScreen = OrbitLayoutCalculator.computeSatellites(
             micCenterX = currentMicScreenX,
@@ -311,7 +311,7 @@ class FloatingOverlayManager(
         )
         currentOrbitSatellitesScreen = satellitesScreen
 
-        val pad = view.satelliteRadiusPx * 1.55f + view.dp(10f)
+        val pad = view.satelliteRadiusPx * 1.65f + view.dp(12f)
         val bannerTopSpace = view.dp(46f)
         var minX = currentMicScreenX - view.pillHalfWidthPx - view.dp(18f)
         var maxX = currentMicScreenX + view.pillHalfWidthPx + view.dp(18f)

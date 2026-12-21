@@ -123,5 +123,14 @@ class ModelDiscoveryClassifierTest {
         assertEquals("gemini-helium", result.rewriteModels.first().id)
         assertEquals("gemini-helium", com.voiceflow.app.data.VoiceFlowConfig().activeRewriteModelId)
         assertTrue(com.voiceflow.app.provider.PhraseRewriteService.supportsThinkingLevel("gemini-helium"))
+
+        // Verify dropdown helper always pins default model on top with zero duplicates
+        val ordered = com.voiceflow.app.ui.ModelDropdownHelper.buildOrderedModels(
+            primaryModels = result.rewriteModels.reversed(),
+            allModels = result.allModels,
+            defaultModelId = "gemini-helium"
+        )
+        assertEquals("gemini-helium", ordered.first().id)
+        assertEquals(ordered.size, ordered.map { it.id }.distinct().size)
     }
 }
