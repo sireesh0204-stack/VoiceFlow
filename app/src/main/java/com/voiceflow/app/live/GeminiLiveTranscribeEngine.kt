@@ -128,11 +128,13 @@ class GeminiLiveTranscribeEngine(
                 ?: synchronized(lock) { reducer.bestFinalText() }
         }
 
-        val ws = webSocket
-        if (ws != null && setupCompleted) {
-            ws.send(GeminiLiveProtocol.buildAudioStreamEndJson())
-        } else if (ws == null) {
-            completeFinalIfPending()
+        synchronized(lock) {
+            val ws = webSocket
+            if (ws != null && setupCompleted) {
+                ws.send(GeminiLiveProtocol.buildAudioStreamEndJson())
+            } else if (ws == null) {
+                completeFinalIfPending()
+            }
         }
 
         val result = withTimeoutOrNull(timeoutMs) { finishDeferred.await() }

@@ -190,23 +190,24 @@ class FloatingOverlayManager(
 
     private fun positionCompactOrb(view: RadialOrbitView, params: WindowManager.LayoutParams, imeTopPx: Int?) {
         val (screenW, screenH) = screenDimensions()
-        // Generous breathing-ring headroom (80dp canvas around sleek 42dp orb) with zero clipping!
-        val sizePx = view.dp(80f).roundToInt()
+        // Generous 3D shadow & breathing-ripple headroom around the sleek 60dp x 38dp 3D pill
+        val widthPx = view.dp(96f).roundToInt()
+        val heightPx = view.dp(74f).roundToInt()
         val cfg = settings.current
 
         val anchorBottom = imeTopPx ?: (screenH - view.dp(96f).roundToInt())
         val yOffsetPx = view.dp(cfg.bubbleVerticalOffsetAboveImeDp.toFloat()).roundToInt()
 
-        val x = if (cfg.bubbleRightSide) screenW - sizePx else 0
-        val y = (anchorBottom - sizePx - yOffsetPx).coerceIn(statusBarHeightPx(), screenH - sizePx)
+        val x = if (cfg.bubbleRightSide) screenW - widthPx else 0
+        val y = (anchorBottom - heightPx - yOffsetPx).coerceIn(statusBarHeightPx(), screenH - heightPx)
 
-        params.width = sizePx
-        params.height = sizePx
+        params.width = widthPx
+        params.height = heightPx
         params.x = x
         params.y = y
 
-        currentMicScreenX = x + sizePx / 2f
-        currentMicScreenY = y + sizePx / 2f
+        currentMicScreenX = x + widthPx / 2f
+        currentMicScreenY = y + heightPx / 2f
     }
 
     private fun openOrbitMenu() {
@@ -232,10 +233,10 @@ class FloatingOverlayManager(
 
         val pad = view.satelliteRadiusPx * 1.55f + view.dp(10f)
         val bannerTopSpace = view.dp(46f)
-        var minX = currentMicScreenX - view.micRadiusPx - view.dp(18f)
-        var maxX = currentMicScreenX + view.micRadiusPx + view.dp(18f)
-        var minY = currentMicScreenY - view.micRadiusPx - view.dp(18f)
-        var maxY = currentMicScreenY + view.micRadiusPx + view.dp(18f)
+        var minX = currentMicScreenX - view.pillHalfWidthPx - view.dp(18f)
+        var maxX = currentMicScreenX + view.pillHalfWidthPx + view.dp(18f)
+        var minY = currentMicScreenY - view.pillHalfHeightPx - view.dp(18f)
+        var maxY = currentMicScreenY + view.pillHalfHeightPx + view.dp(18f)
 
         for (sat in satellitesScreen) {
             minX = minOf(minX, sat.centerX - pad)

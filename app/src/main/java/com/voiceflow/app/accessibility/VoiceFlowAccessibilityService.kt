@@ -213,7 +213,7 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             is LiveBoxCommand.CommitFinalText -> {
                 val baseline = activeBaseline
                 activeBaseline = null
-                val target = if (baseline != null && !cmd.replaceWholeField) {
+                val target = if (baseline != null) {
                     resolvePinnedNode(baseline)
                 } else {
                     resolveEditableTargetNode()?.takeUnless { injector.isPasswordField(it) }
@@ -279,12 +279,13 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         if (pinned != null && pinned.refresh() && injector.isEditableTextTarget(pinned)) {
             return pinned
         }
-        // Fallback only if currently focused node belongs to the exact same window & viewId
+        // Fallback only if currently focused node belongs to the exact same window & explicit non-null viewId
         val focused = findFocusedEditableNode()
         if (focused != null &&
             baseline.pinnedWindowId >= 0 &&
+            baseline.pinnedViewId != null &&
             focused.windowId == baseline.pinnedWindowId &&
-            (baseline.pinnedViewId == null || focused.viewIdResourceName == baseline.pinnedViewId)
+            focused.viewIdResourceName == baseline.pinnedViewId
         ) {
             return focused
         }

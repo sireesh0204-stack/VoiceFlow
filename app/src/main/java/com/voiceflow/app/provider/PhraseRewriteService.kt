@@ -132,7 +132,7 @@ class PhraseRewriteService(private val client: OkHttpClient) {
     ): String {
         val url = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
 
-        val lowerModel = modelId.lowercase()
+        val lowerModel = modelId.substringAfterLast('/').lowercase()
         val isReasoningOpenAi = lowerModel.startsWith("o1") ||
             lowerModel.startsWith("o3") ||
             lowerModel.startsWith("o4") ||

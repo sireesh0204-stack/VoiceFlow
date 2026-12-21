@@ -238,15 +238,15 @@ fun VoiceFlowScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
+                            .width(62.dp)
+                            .height(40.dp)
                             .scale(heroOrbScale),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { rotationZ = auroraAngle }
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(50))
                                 .background(
                                     Brush.linearGradient(
                                         listOf(
@@ -261,7 +261,7 @@ fun VoiceFlowScreen(
                         Image(
                             painter = painterResource(id = R.drawable.ic_voiceflow_emblem),
                             contentDescription = "VoiceFlow",
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(44.dp),
                             colorFilter = ColorFilter.tint(
                                 if (config.masterEnabled) Color.White else Color(0xFFCBD5E1)
                             )
@@ -903,12 +903,13 @@ private fun OrbitConstellationPreview(
             )
         }
 
-        // Center anchor Gemini Live Indigo-Purple orb node (borderless!)
+        // Center anchor 3D Gemini Live Blue Pill node
         Box(
             modifier = Modifier
                 .offset { IntOffset(0, (152.dp.roundToPx() * 0.28f).roundToInt()) }
-                .size(44.dp)
-                .clip(CircleShape)
+                .width(58.dp)
+                .height(38.dp)
+                .clip(RoundedCornerShape(50))
                 .background(
                     Brush.linearGradient(
                         listOf(
@@ -924,7 +925,7 @@ private fun OrbitConstellationPreview(
             Image(
                 painter = painterResource(id = R.drawable.ic_voiceflow_emblem),
                 contentDescription = null,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(42.dp)
             )
         }
 

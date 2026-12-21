@@ -35,6 +35,9 @@ class OpenAiRealtimeTranscribeEngine(
     @Volatile
     private var listener: TranscriptionEngineListener? = null
 
+    @Volatile
+    private var pendingFinalItemId: String? = null
+
     private val finishing = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val finishDeferred = CompletableDeferred<String>()
@@ -142,6 +145,14 @@ class OpenAiRealtimeTranscribeEngine(
         if (closed.get()) return
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (json.optString("type")) {
+            "input_audio_buffer.committed" -> {
+                if (finishing.get() && pendingFinalItemId == null) {
+                    val committedId = json.optString("item_id", "").ifBlank { null }
+                    if (committedId != null) {
+                        pendingFinalItemId = committedId
+                    }
+                }
+            }
             "conversation.item.input_audio_transcription.delta" -> {
                 val delta = json.optString("delta", "")
                 if (delta.isNotEmpty()) {
@@ -153,6 +164,7 @@ class OpenAiRealtimeTranscribeEngine(
                 }
             }
             "conversation.item.input_audio_transcription.completed" -> {
+                val itemId = json.optString("item_id", "").ifBlank { null }
                 val transcript = json.optString("transcript", "").trim()
                 val full = synchronized(lock) {
                     if (transcript.isNotEmpty()) {
@@ -164,12 +176,24 @@ class OpenAiRealtimeTranscribeEngine(
                 }
                 listener?.onFinalTranscriptUpdated(full)
                 if (finishing.get()) {
-                    completePending()
+                    val expectedId = pendingFinalItemId
+                    if (expectedId == null || itemId == expectedId) {
+                        completePending()
+                    }
                 }
             }
             "error" -> {
-                val msg = json.optJSONObject("error")?.optString("message") ?: "Realtime API error"
-                listener?.onError(msg)
+                val errObj = json.optJSONObject("error")
+                val code = errObj?.optString("code", "").orEmpty()
+                val msg = errObj?.optString("message", "").orEmpty()
+                // With server_vad, trailing audio may already have been auto-committed before Stop
+                if (finishing.get() &&
+                    (code == "input_audio_buffer_commit_empty" || msg.contains("buffer too small", ignoreCase = true))
+                ) {
+                    completePending()
+                    return
+                }
+                listener?.onError(msg.ifBlank { "Realtime API error" })
                 completePending()
             }
         }

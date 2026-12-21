@@ -76,8 +76,10 @@ class RadialOrbitView(context: Context) : View(context) {
     )
 
     val micRadiusPx: Float = dp(21f)
+    val pillHalfWidthPx: Float = dp(30f)   // Sleek 60dp wide 3D capsule framing the 2:1 emblem
+    val pillHalfHeightPx: Float = dp(19f)  // 38dp tall tactile 3D pill
     val satelliteRadiusPx: Float = dp(20f)
-    val orbitRadiusPx: Float = dp(74f)
+    val orbitRadiusPx: Float = dp(78f)
 
     // Real-time 120Hz spring states
     private val orbScaleSpring = SpringValue.snappy(1f)
@@ -108,9 +110,25 @@ class RadialOrbitView(context: Context) : View(context) {
     private val shadowMatrix = Matrix()
     private val specMatrix = Matrix()
     private val reusableRect = RectF()
+    private val pillRect = RectF()
+    private val shadowPillRect = RectF()
     private val mainStarPath = Path()
     private val miniStarPath = Path()
     private val polishPath = Path()
+
+    // Cached 3D pill bevel shaders (top glass cushion + bottom 3D curvature shade)
+    private var cachedTopBevelShader: LinearGradient? = null
+    private var cachedBottomShadeShader: LinearGradient? = null
+    private val pillBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pillShadowLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val emblemShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = android.graphics.PorterDuffColorFilter(
+            Color.argb(72, 10, 18, 56),
+            android.graphics.PorterDuff.Mode.SRC_IN
+        )
+    }
 
     // Cached unit-radius shaders transformed via Matrix (zero per-frame RadialGradient allocations!)
     private val unitAmbientShadowShader = RadialGradient(
@@ -410,11 +428,13 @@ class RadialOrbitView(context: Context) : View(context) {
         val r = micRadiusPx
 
         // Authentic Gemini Live palette: predominantly luminous Gemini Blue gliding smoothly into Indigo-Purple
+        val rx = pillHalfWidthPx
+        val ry = pillHalfHeightPx
         cachedOrbBodyShader = LinearGradient(
-            cx - r,
-            cy - r,
-            cx + r,
-            cy + r,
+            cx - rx,
+            cy - ry,
+            cx + rx,
+            cy + ry,
             intArrayOf(
                 Color.parseColor("#1A73E8"), // Deep Google Gemini Blue
                 Color.parseColor("#4285F4"), // Vibrant Gemini Blue (dominant)
@@ -425,6 +445,34 @@ class RadialOrbitView(context: Context) : View(context) {
             ),
             floatArrayOf(0f, 0.28f, 0.52f, 0.74f, 0.90f, 1f),
             Shader.TileMode.MIRROR
+        )
+
+        cachedTopBevelShader = LinearGradient(
+            cx,
+            cy - ry,
+            cx,
+            cy + ry * 0.12f,
+            intArrayOf(
+                Color.argb(115, 255, 255, 255),
+                Color.argb(38, 255, 255, 255),
+                Color.argb(0, 255, 255, 255)
+            ),
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+
+        cachedBottomShadeShader = LinearGradient(
+            cx,
+            cy + ry * 0.15f,
+            cx,
+            cy + ry,
+            intArrayOf(
+                Color.argb(0, 12, 18, 62),
+                Color.argb(55, 12, 18, 62),
+                Color.argb(120, 8, 12, 46)
+            ),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
         )
 
         cachedAuraSweepShader = SweepGradient(
@@ -439,6 +487,35 @@ class RadialOrbitView(context: Context) : View(context) {
             ),
             null
         )
+    }
+
+    /**
+     * Multi-pass feathered pill shadow (zero per-frame allocations) giving crisp fine 3D elevation.
+     */
+    private fun drawFinePillShadow(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        halfW: Float,
+        halfH: Float,
+        elevated: Boolean
+    ) {
+        val baseY = cy + dp(if (elevated) 5.2f else 3.4f)
+        val extraScale = if (elevated) 1.25f else 1.0f
+        // 4 ultra-fine concentric feathered shadow layers from wide soft ambient to crisp contact shadow
+        val spreads = floatArrayOf(dp(8.5f) * extraScale, dp(5.2f) * extraScale, dp(2.8f) * extraScale, dp(1.1f))
+        val yShifts = floatArrayOf(dp(2.6f), dp(1.6f), dp(0.8f), dp(0.2f))
+        val alphas = intArrayOf(14, 22, 34, if (elevated) 56 else 48)
+
+        for (i in spreads.indices) {
+            val sp = spreads[i]
+            val sw = halfW + sp * 0.85f
+            val sh = halfH + sp * 0.72f
+            val sy = baseY + yShifts[i]
+            shadowPillRect.set(cx - sw, sy - sh, cx + sw, sy + sh)
+            pillShadowLayerPaint.color = Color.argb(alphas[i], 6, 10, 28)
+            canvas.drawRoundRect(shadowPillRect, sh, sh, pillShadowLayerPaint)
+        }
     }
 
     private fun drawSoftShadow(canvas: Canvas, cx: Float, cy: Float, radius: Float, elevated: Boolean = false) {
@@ -488,18 +565,20 @@ class RadialOrbitView(context: Context) : View(context) {
         val charge = holdChargeSpring.value.coerceIn(0f, 1f)
         val state = dictationState
 
-        val idleBreath = 1f + 0.022f * sin(animTimeSec * 2.4f)
-        val listenBreath = 1f + 0.075f * sin(animTimeSec * 4.4f) + 0.09f * voice
+        val idleBreath = 1f + 0.020f * sin(animTimeSec * 2.4f)
+        val listenBreath = 1f + 0.068f * sin(animTimeSec * 4.4f) + 0.085f * voice
         val breathScale = idleBreath + (listenBreath - idleBreath) * activeAmt.coerceAtMost(1f)
         val scale = orbScaleSpring.value * (if (isOrbitOpen) 1f else breathScale)
-        val r = micRadiusPx * scale
+        val halfW = pillHalfWidthPx * scale
+        val halfH = pillHalfHeightPx * scale
+        val cornerR = halfH
 
         val auraShader = cachedAuraSweepShader!!
 
-        // 1. Soft multi-layered floating elevation shadow
-        drawSoftShadow(canvas, cx, cy, r, elevated = isOrbitOpen || activeAmt > 0.2f)
+        // 1. Fine multi-layered 3D pill elevation shadow
+        drawFinePillShadow(canvas, cx, cy, halfW, halfH, elevated = isOrbitOpen || activeAmt > 0.2f)
 
-        // 2. Expanding Indigo <-> Purple breathing ripples while listening
+        // 2. Expanding pill-shaped Gemini Blue breathing ripples while listening
         if (activeAmt > 0.04f && !isOrbitOpen) {
             val phase1 = (animTimeSec * 0.85f) % 1f
             val phase2 = (animTimeSec * 0.85f + 0.5f) % 1f
@@ -508,26 +587,30 @@ class RadialOrbitView(context: Context) : View(context) {
             outerBreathRingPaint.shader = auraShader
 
             for (phase in floatArrayOf(phase1, phase2)) {
-                val ringR = r * (1.04f + phase * (0.58f + 0.20f * voice))
-                val ringAlpha = ((1f - phase) * (1f - phase) * 200f * activeAmt.coerceAtMost(1f)).toInt().coerceIn(0, 255)
+                val expand = dp(2f) + phase * (dp(14f) + dp(5f) * voice)
+                val rw = halfW + expand
+                val rh = halfH + expand
+                reusableRect.set(cx - rw, cy - rh, cx + rw, cy + rh)
+                val ringAlpha = ((1f - phase) * (1f - phase) * 205f * activeAmt.coerceAtMost(1f)).toInt().coerceIn(0, 255)
                 outerBreathRingPaint.alpha = ringAlpha
-                outerBreathRingPaint.strokeWidth = dp(2.8f - 1.5f * phase)
-                canvas.drawCircle(cx, cy, ringR, outerBreathRingPaint)
+                outerBreathRingPaint.strokeWidth = dp(2.6f - 1.4f * phase)
+                canvas.drawRoundRect(reusableRect, rh, rh, outerBreathRingPaint)
             }
             outerBreathRingPaint.alpha = 255
         }
 
-        // 3. Soft breathing Indigo-Purple glow halo behind the orb
+        // 3. Soft breathing Gemini Blue pill glow halo
         val auraSpeed = 48f + 110f * activeAmt
         auraMatrix.setRotate((animTimeSec * auraSpeed) % 360f, cx, cy)
         auraShader.setLocalMatrix(auraMatrix)
         glowPaint.shader = auraShader
-        val auraRadius = r * (1.16f + 0.24f * activeAmt + 0.14f * voice)
-        glowPaint.alpha = (85 + 115 * activeAmt.coerceAtMost(1f)).toInt().coerceIn(0, 210)
-        canvas.drawCircle(cx, cy, auraRadius, glowPaint)
+        val glowExpand = dp(3.5f) + dp(5.5f) * activeAmt + dp(3.5f) * voice
+        reusableRect.set(cx - halfW - glowExpand, cy - halfH - glowExpand, cx + halfW + glowExpand, cy + halfH + glowExpand)
+        glowPaint.alpha = (65 + 115 * activeAmt.coerceAtMost(1f)).toInt().coerceIn(0, 195)
+        canvas.drawRoundRect(reusableRect, halfH + glowExpand, halfH + glowExpand, glowPaint)
         glowPaint.alpha = 255
 
-        // 4. Borderless (NO white outline!) animated Indigo <-> Purple Gemini Live gradient fill
+        // 4. 3D Pill Body with the EXACT untouched animated Gemini Live Blue gradient fill
         val bodySpeed = when {
             state is DictationState.Processing -> 210f
             state is DictationState.Listening -> 125f + 80f * voice
@@ -540,36 +623,56 @@ class RadialOrbitView(context: Context) : View(context) {
             micFillPaint.shader = null
             micFillPaint.color = Color.parseColor(if (state.isError) "#DC2626" else "#10B981")
         } else {
-            val drift = sin(animTimeSec * (1.4f + 1.8f * activeAmt)) * r * 0.45f
+            val drift = sin(animTimeSec * (1.4f + 1.8f * activeAmt)) * halfW * 0.38f
             bodyMatrix.setRotate((animTimeSec * bodySpeed) % 360f, cx, cy)
-            bodyMatrix.postTranslate(drift, -drift * 0.4f)
+            bodyMatrix.postTranslate(drift, -drift * 0.35f)
             bodyShader.setLocalMatrix(bodyMatrix)
             micFillPaint.shader = bodyShader
         }
-        canvas.drawCircle(cx, cy, r, micFillPaint)
+        pillRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+        canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
 
-        // Subtle glass specular highlight (cached shader, zero per-frame allocation)
-        drawGlassSpecular(canvas, cx, cy, r)
+        // 5. 3D Sculpted Pill Depth: top glass-cushion specular + bottom 3D curvature shade (no white outline!)
+        canvas.save()
+        canvas.scale(scale, scale, cx, cy)
+        reusableRect.set(cx - pillHalfWidthPx, cy - pillHalfHeightPx, cx + pillHalfWidthPx, cy + pillHalfHeightPx)
+        pillBevelPaint.shader = cachedBottomShadeShader
+        canvas.drawRoundRect(reusableRect, pillHalfHeightPx, pillHalfHeightPx, pillBevelPaint)
 
-        // Subtle purple charge progress arc ONLY while actively holding for orbit
+        // Inset top specular cushion for unmistakable glossy 3D pill volume
+        val insetX = dp(2.4f)
+        val insetY = dp(1.2f)
+        reusableRect.set(
+            cx - pillHalfWidthPx + insetX,
+            cy - pillHalfHeightPx + insetY,
+            cx + pillHalfWidthPx - insetX,
+            cy + pillHalfHeightPx * 0.16f
+        )
+        pillBevelPaint.shader = cachedTopBevelShader
+        canvas.drawRoundRect(reusableRect, pillHalfHeightPx * 0.72f, pillHalfHeightPx * 0.72f, pillBevelPaint)
+        canvas.restore()
+
+        // Subtle animated Gemini Blue charge outline ONLY while holding to open the 5-button orbit
         if (charge > 0.04f && !isOrbitOpen) {
-            val arcR = r + dp(2.8f)
-            reusableRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+            val pad = dp(2.4f)
+            reusableRect.set(cx - halfW - pad, cy - halfH - pad, cx + halfW + pad, cy + halfH + pad)
             chargeArcPaint.shader = auraShader
-            canvas.drawArc(reusableRect, -90f, 360f * charge, false, chargeArcPaint)
+            chargeArcPaint.alpha = (220 * charge).toInt().coerceIn(0, 220)
+            canvas.drawRoundRect(reusableRect, cornerR + pad, cornerR + pad, chargeArcPaint)
+            chargeArcPaint.alpha = 255
         }
 
-        // 5. Center Glyph: Feedback checkmark / error OR crisp white Gemini 4-point sparkle
+        // 6. Center Glyph: Feedback checkmark / error OR crisp 3D-lifted Nano Banana VoiceFlow emblem
         if (state is DictationState.Feedback) {
             if (!state.isError) {
                 val p = checkDrawSpring.value.coerceIn(0f, 1f)
                 feedbackGlyphPaint.color = Color.WHITE
-                val x1 = cx - dp(6.2f)
+                val x1 = cx - dp(6.4f)
                 val y1 = cy + dp(0.4f)
-                val x2 = cx - dp(1.5f)
-                val y2 = cy + dp(5.2f)
-                val x3 = cx + dp(6.8f)
-                val y3 = cy - dp(4.8f)
+                val x2 = cx - dp(1.6f)
+                val y2 = cy + dp(5.4f)
+                val x3 = cx + dp(7.2f)
+                val y3 = cy - dp(5.0f)
                 val seg1 = (p / 0.45f).coerceIn(0f, 1f)
                 if (seg1 > 0f) {
                     canvas.drawLine(x1, y1, x1 + (x2 - x1) * seg1, y1 + (y2 - y1) * seg1, feedbackGlyphPaint)
@@ -584,22 +687,25 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawPoint(cx, cy + dp(5.6f), feedbackGlyphPaint)
             }
         } else {
-            // Render the custom Nano Banana VoiceFlow emblem centered on top of the untouched Gemini Blue gradient fill
             canvas.save()
             val emblemTilt = when {
-                isOrbitOpen -> 4f * sin(animTimeSec * 2.8f)
-                state is DictationState.Processing -> 10f * sin(animTimeSec * 5.2f)
-                state is DictationState.Listening -> 5f * sin(animTimeSec * 3.8f)
-                else -> charge * 18f + 2f * sin(animTimeSec * 1.8f)
+                isOrbitOpen -> 3.5f * sin(animTimeSec * 2.8f)
+                state is DictationState.Processing -> 8f * sin(animTimeSec * 5.2f)
+                state is DictationState.Listening -> 4.5f * sin(animTimeSec * 3.8f)
+                else -> charge * 12f + 1.5f * sin(animTimeSec * 1.8f)
             }
-            val emblemPulse = scale * (1f + 0.045f * sin(animTimeSec * 3.4f) + 0.12f * voice)
+            val emblemPulse = scale * (1f + 0.042f * sin(animTimeSec * 3.4f) + 0.11f * voice)
             canvas.translate(cx, cy)
             canvas.rotate(emblemTilt)
             canvas.scale(emblemPulse, emblemPulse)
 
             val bmp = emblemBitmap
             if (bmp != null) {
-                val half = micRadiusPx * 0.78f
+                // Square 256x256 bitmap containing the 2:1 emblem -> 46dp draw box renders crisp ~39dp x 20dp emblem
+                val half = dp(23f)
+                // Fine soft inner drop shadow behind the white emblem for crisp 3D pop
+                reusableRect.set(-half, -half + dp(1.4f), half, half + dp(1.4f))
+                canvas.drawBitmap(bmp, null, reusableRect, emblemShadowPaint)
                 reusableRect.set(-half, -half, half, half)
                 canvas.drawBitmap(bmp, null, reusableRect, emblemBitmapPaint)
             } else {

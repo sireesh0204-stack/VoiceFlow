@@ -340,6 +340,7 @@ class DictationForegroundService : Service() {
             return
         }
 
+        DictationBus.emitBoxCommand(LiveBoxCommand.CaptureBaseline)
         DictationBus.updateState(DictationState.Processing(style, "${style.label}..."))
 
         serviceScope.launch {
@@ -476,7 +477,8 @@ class DictationForegroundService : Service() {
                 action = ACTION_START_DICTATION
                 putExtra(EXTRA_STYLE, style.name)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { DictationBus.showFeedback("Could not start mic service", isError = true) }
         }
 
         fun stopAndInsert(context: Context, overrideStyle: RefinementStyle? = null) {
@@ -516,7 +518,8 @@ class DictationForegroundService : Service() {
                 putExtra(EXTRA_EXISTING_TEXT, text)
                 putExtra(EXTRA_STYLE, style.name)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { DictationBus.showFeedback("Could not start rewrite service", isError = true) }
         }
     }
 }
