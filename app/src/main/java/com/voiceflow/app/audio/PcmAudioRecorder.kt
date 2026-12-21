@@ -69,7 +69,9 @@ class PcmAudioRecorder {
                         val amp = WavEncoder.calculateNormalizedRms(chunk, read)
                         onChunk(chunk, read, amp)
                     } else if (read < 0) {
-                        onError("Audio read error ($read)")
+                        if (isActive) {
+                            onError("Audio read error ($read)")
+                        }
                         break
                     }
                 }

@@ -32,6 +32,9 @@ import kotlinx.coroutines.launch
 class VoiceFlowAccessibilityService : AccessibilityService() {
 
     private data class LiveBoxBaseline(
+        val pinnedNode: AccessibilityNodeInfo?,
+        val pinnedWindowId: Int,
+        val pinnedViewId: String?,
         val text: String,
         val selStart: Int,
         val selEnd: Int,
@@ -131,7 +134,10 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        overlayManager?.hide()
+        // Keep active dictation alive on transient accessibility interrupts
+        if (!DictationBus.isSessionActive()) {
+            overlayManager?.hide()
+        }
     }
 
     override fun onDestroy() {
@@ -150,17 +156,21 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         when (cmd) {
             is LiveBoxCommand.CaptureBaseline -> {
                 val target = resolveEditableTargetNode()
-                val text = injector.readNodeText(target)
-                val s = target?.textSelectionStart ?: text.length
-                val e = target?.textSelectionEnd ?: s
+                val safeTarget = target?.takeUnless { injector.isPasswordField(it) }
+                val text = injector.readNodeText(safeTarget)
+                val s = safeTarget?.textSelectionStart ?: text.length
+                val e = safeTarget?.textSelectionEnd ?: s
                 activeBaseline = LiveBoxBaseline(
+                    pinnedNode = safeTarget,
+                    pinnedWindowId = safeTarget?.windowId ?: -1,
+                    pinnedViewId = safeTarget?.viewIdResourceName,
                     text = text,
                     selStart = if (s >= 0) s else text.length,
                     selEnd = if (e >= s && e >= 0) e else (if (s >= 0) s else text.length),
-                    directStreamingWorks = target != null
+                    directStreamingWorks = safeTarget != null
                 )
                 DictationBus.lastLiveDirectSucceeded = false
-                Log.d(TAG, "Captured baseline len=${text.length}, targetFound=${target != null}")
+                Log.d(TAG, "Captured pinned baseline len=${text.length}, targetFound=${safeTarget != null}")
             }
 
             is LiveBoxCommand.UpdateLiveText -> {
@@ -169,11 +179,16 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 val live = cmd.text.trim()
                 if (live.isEmpty()) return
 
-                // Throttle live writes (~85ms) so EditText/Compose/WhatsApp stay buttery smooth
                 val now = System.currentTimeMillis()
                 if (now - lastLiveWriteMs < 85L) return
 
-                val target = resolveEditableTargetNode()
+                // Only write into the originally pinned target field (never overwrite another field/password!)
+                val target = resolvePinnedNode(baseline)
+                if (target == null || injector.isPasswordField(target)) {
+                    baseline.directStreamingWorks = false
+                    DictationBus.lastLiveDirectSucceeded = false
+                    return
+                }
                 val spliced = TextSpliceHelper.splice(
                     existingText = baseline.text,
                     selectionStart = baseline.selStart,
@@ -196,9 +211,13 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             }
 
             is LiveBoxCommand.CommitFinalText -> {
-                val target = resolveEditableTargetNode()
                 val baseline = activeBaseline
                 activeBaseline = null
+                val target = if (baseline != null && !cmd.replaceWholeField) {
+                    resolvePinnedNode(baseline)
+                } else {
+                    resolveEditableTargetNode()?.takeUnless { injector.isPasswordField(it) }
+                }
 
                 val outcome = injector.commitFinal(
                     targetNode = target,
@@ -226,8 +245,10 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 activeBaseline = null
                 DictationBus.lastLiveDirectSucceeded = false
                 if (baseline != null && baseline.lastWrittenText != null) {
-                    val target = resolveEditableTargetNode()
-                    injector.setTextDirect(target, baseline.text, baseline.selEnd)
+                    val target = resolvePinnedNode(baseline)
+                    if (target != null && !injector.isPasswordField(target)) {
+                        injector.setTextDirect(target, baseline.text, baseline.selEnd)
+                    }
                 }
             }
         }
@@ -250,6 +271,24 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     private fun currentFocusedFieldText(): String {
         val node = resolveEditableTargetNode()
         return textInjector?.readNodeText(node)?.trim().orEmpty()
+    }
+
+    private fun resolvePinnedNode(baseline: LiveBoxBaseline): AccessibilityNodeInfo? {
+        val injector = textInjector ?: return null
+        val pinned = baseline.pinnedNode
+        if (pinned != null && pinned.refresh() && injector.isEditableTextTarget(pinned)) {
+            return pinned
+        }
+        // Fallback only if currently focused node belongs to the exact same window & viewId
+        val focused = findFocusedEditableNode()
+        if (focused != null &&
+            baseline.pinnedWindowId >= 0 &&
+            focused.windowId == baseline.pinnedWindowId &&
+            (baseline.pinnedViewId == null || focused.viewIdResourceName == baseline.pinnedViewId)
+        ) {
+            return focused
+        }
+        return null
     }
 
     private fun resolveEditableTargetNode(): AccessibilityNodeInfo? {
@@ -294,13 +333,14 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         }
 
         val focusedEditable = findFocusedEditableNode()
-        val editableFocused = focusedEditable != null
-        if (focusedEditable != null) {
+        val focusedRaw = findRawFocusedInputNode()
+        val isPassword = textInjector?.isPasswordField(focusedRaw) == true ||
+            textInjector?.isPasswordField(focusedEditable) == true
+        val editableFocused = focusedEditable != null && !isPassword
+        if (editableFocused) {
             lastEditableNode = focusedEditable
         }
-
-        val isPassword = focusedEditable?.isPassword == true
-        val isSuppressedField = isSuppressedVoiceFlowField(focusedEditable)
+        val isSuppressedField = isSuppressedVoiceFlowField(focusedEditable ?: focusedRaw)
         val isActive = DictationBus.isSessionActive() || (overlayManager?.isOrbitOpen == true)
 
         val decision = InputScopeTracker.evaluate(
@@ -326,6 +366,18 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 scheduleHide(decision.delayHideMs)
             }
         }
+    }
+
+    private fun findRawFocusedInputNode(): AccessibilityNodeInfo? {
+        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+        val appWindows = activeWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { if (it.isFocused || it.isActive) 1 else 0 }
+
+        for (w in appWindows) {
+            w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { return it }
+        }
+        return rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
     }
 
     private fun findFocusedEditableNode(): AccessibilityNodeInfo? {

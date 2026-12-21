@@ -1,5 +1,6 @@
 package com.voiceflow.app.overlay
 
+import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -23,15 +24,14 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Manages the focus-preserving TYPE_APPLICATION_OVERLAY floating Gemini orb:
- * - Never expands into a bulky horizontal bar: stays compact right where you placed it
- *   and breathes with vivid Google Gemini gradient colors while listening!
- * - Always draggable at ANY time (both idle AND while actively listening!), snapping smoothly to edges.
- * - Short tap while Idle -> start live in-box dictation.
- * - Short tap while Listening -> stop & finalize.
- * - Stationary Long-Hold while Idle (300ms) -> blooms 5 orbiting refinement buttons
- *   (Polish, Pro, Casual, Compact, Elaborate) with magnetic slide-to-select or tap-to-select.
- * - Stationary Long-Hold while Listening (450ms) -> cancels dictation cleanly & reverts text.
+ * Manages the focus-preserving floating Gemini orb (`TYPE_ACCESSIBILITY_OVERLAY` when hosted
+ * by VoiceFlowAccessibilityService so the orb, 5 orbiting buttons, and bottom × kill circle
+ * render cleanly ABOVE the soft keyboard on Android 10-15):
+ * - Always compact & draggable (both idle AND while actively listening).
+ * - Short tap -> start/stop live in-box dictation.
+ * - Stationary Long-Hold (300ms) -> blooms 5 icon-only Google-color orbiting buttons both when
+ *   idle AND while actively listening (slide to apply tone live without deleting spoken text).
+ * - Drag to bottom × kill target -> cancels dictation & closes orb across all apps.
  */
 class FloatingOverlayManager(
     private val context: Context,
@@ -95,8 +95,17 @@ class FloatingOverlayManager(
     val isOrbitOpen: Boolean
         get() = overlayView?.displayMode == RadialOrbitView.DisplayMode.ORBIT_MENU
 
+    private fun canShowOverlay(): Boolean =
+        context is AccessibilityService || Settings.canDrawOverlays(context)
+
+    private fun overlayWindowType(): Int = when {
+        context is AccessibilityService -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+    }
+
     fun showOrUpdate(anchorImeTopPx: Int?) {
-        if (!Settings.canDrawOverlays(context)) return
+        if (!canShowOverlay()) return
         lastImeTopPx = anchorImeTopPx
 
         val view = overlayView ?: createOverlayView().also { overlayView = it }
@@ -155,17 +164,10 @@ class FloatingOverlayManager(
     }
 
     private fun createBaseLayoutParams(): WindowManager.LayoutParams {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
@@ -415,9 +417,9 @@ class FloatingOverlayManager(
                         hideDismissTarget()
                         if (droppedOnKill) {
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            onTapCancelDictation()
-                            hide()
                             onKillFloatingButton()
+                            hide()
+                            onTapCancelDictation()
                         } else if (isDragging) {
                             snapToHorizontalEdgeAndSave(view, params)
                         } else {
@@ -500,22 +502,15 @@ class FloatingOverlayManager(
     }
 
     private fun showDismissTarget(view: RadialOrbitView) {
-        if (isDismissAttached || !Settings.canDrawOverlays(context)) return
+        if (isDismissAttached || !canShowOverlay()) return
         val (screenW, screenH) = screenDimensions()
         val winSize = view.dp(116f).roundToInt()
         val bottomMargin = view.dp(24f).roundToInt()
 
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
         val targetParams = WindowManager.LayoutParams(
             winSize,
             winSize,
-            overlayType,
+            overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,

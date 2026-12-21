@@ -72,7 +72,7 @@ class PhraseRewriteService(private val client: OkHttpClient) {
 
         val generationConfig = JSONObject().apply {
             put("temperature", 0.2)
-            put("maxOutputTokens", 1024)
+            put("maxOutputTokens", 4096)
             if (supportsThinkingLevel(cleanModel)) {
                 put(
                     "thinkingConfig",
@@ -113,6 +113,12 @@ class PhraseRewriteService(private val client: OkHttpClient) {
                 }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
                 throw IllegalStateException("Rewrite failed: $msg")
             }
+            val root = JSONObject(body)
+            val firstCandidate = root.optJSONArray("candidates")?.optJSONObject(0)
+            val finishReason = firstCandidate?.optString("finishReason", "").orEmpty()
+            if (finishReason.isNotBlank() && finishReason != "STOP") {
+                throw IllegalStateException("Rewrite incomplete ($finishReason); original text kept.")
+            }
             return GeminiAudioRestEngine.extractGeminiResponseText(body)
         }
     }
@@ -126,9 +132,17 @@ class PhraseRewriteService(private val client: OkHttpClient) {
     ): String {
         val url = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
 
+        val lowerModel = modelId.lowercase()
+        val isReasoningOpenAi = lowerModel.startsWith("o1") ||
+            lowerModel.startsWith("o3") ||
+            lowerModel.startsWith("o4") ||
+            lowerModel.startsWith("gpt-5")
+
         val payload = JSONObject().apply {
             put("model", modelId)
-            put("temperature", 0.2)
+            if (!isReasoningOpenAi) {
+                put("temperature", 0.2)
+            }
             put(
                 "messages",
                 JSONArray()
@@ -152,8 +166,12 @@ class PhraseRewriteService(private val client: OkHttpClient) {
                 throw IllegalStateException("Rewrite failed: $msg")
             }
             val root = JSONObject(body)
-            val choices = root.optJSONArray("choices") ?: return ""
-            val message = choices.optJSONObject(0)?.optJSONObject("message") ?: return ""
+            val firstChoice = root.optJSONArray("choices")?.optJSONObject(0) ?: return ""
+            val finishReason = firstChoice.optString("finish_reason", "")
+            if (finishReason.isNotBlank() && finishReason != "stop") {
+                throw IllegalStateException("Rewrite incomplete ($finishReason); original text kept.")
+            }
+            val message = firstChoice.optJSONObject("message") ?: return ""
             return message.optString("content", "").trim()
         }
     }
@@ -187,10 +205,10 @@ class PhraseRewriteService(private val client: OkHttpClient) {
 
         fun cleanOutput(text: String): String {
             var cleaned = stripWrappingQuotes(text)
-            // Hard-ban em-dashes, en-dashes, and spaced double hyphens so they can never slip through
+            // Hard-ban all Unicode dashes (figure/en/em/horizontal bar) and any --/--- runs (spaced or unspaced)
             cleaned = cleaned
-                .replace(Regex("\\s*[—–]\\s*"), ", ")
-                .replace(Regex("\\s+--\\s+"), ", ")
+                .replace(Regex("\\s*(?:[\\u2012-\\u2015]|-{2,})\\s*"), ", ")
+                .replace(Regex("^,\\s*"), "")
                 .replace(Regex(",\\s*,"), ",")
                 .replace(Regex("\\s+([.,!?;:])"), "$1")
                 .replace(Regex("[ \\t]{2,}"), " ")

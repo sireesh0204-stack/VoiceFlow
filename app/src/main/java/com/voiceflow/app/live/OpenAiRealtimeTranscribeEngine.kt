@@ -67,7 +67,13 @@ class OpenAiRealtimeTranscribeEngine(
                         JSONObject().apply {
                             put("input_audio_format", "pcm16")
                             put("input_audio_transcription", transcription)
-                            put("turn_detection", JSONObject.NULL)
+                            put(
+                                "turn_detection",
+                                JSONObject().apply {
+                                    put("type", "server_vad")
+                                    put("silence_duration_ms", 500)
+                                }
+                            )
                         }
                     )
                 }
@@ -84,6 +90,11 @@ class OpenAiRealtimeTranscribeEngine(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!closed.get() && !finishing.get()) {
+                    this@OpenAiRealtimeTranscribeEngine.listener?.onError(
+                        "Realtime session closed ($code): ${reason.ifBlank { "ended" }}"
+                    )
+                }
                 completePending()
             }
 
@@ -128,6 +139,7 @@ class OpenAiRealtimeTranscribeEngine(
     }
 
     private fun handleEvent(raw: String) {
+        if (closed.get()) return
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (json.optString("type")) {
             "conversation.item.input_audio_transcription.delta" -> {

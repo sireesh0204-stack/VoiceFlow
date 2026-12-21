@@ -21,6 +21,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,12 +79,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.accessibility.VoiceFlowAccessibilityService
 import com.voiceflow.app.data.ApiProviderProfile
@@ -130,8 +136,12 @@ fun VoiceFlowScreen(
     var busyProviderId by remember { mutableStateOf<String?>(null) }
     var showAllModelsForVoice by remember { mutableStateOf(false) }
     var showAllModelsForRewrite by remember { mutableStateOf(false) }
-    var previewOrbitStyle by remember { mutableStateOf(RefinementStyle.POLISH) }
+    var keyVersion by remember { mutableStateOf(0) }
+    val providerHasKeyMap = remember(config.providers, keyVersion) {
+        config.providers.associate { it.id to app.keyStore.hasApiKey(it.id) }
+    }
 
+    var previewOrbitStyle by remember { mutableStateOf(RefinementStyle.POLISH) }
     var vocabText by remember(config.customVocabulary) {
         mutableStateOf(config.customVocabulary.joinToString(", "))
     }
@@ -213,6 +223,8 @@ fun VoiceFlowScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -233,7 +245,7 @@ fun VoiceFlowScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .rotate(auroraAngle)
+                                .graphicsLayer { rotationZ = auroraAngle }
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
@@ -246,10 +258,13 @@ fun VoiceFlowScreen(
                                     )
                                 )
                         )
-                        GeminiSparkleIcon(
-                            modifier = Modifier.size(25.dp),
-                            active = config.masterEnabled,
-                            pureWhite = true
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_voiceflow_emblem),
+                            contentDescription = "VoiceFlow",
+                            modifier = Modifier.size(34.dp),
+                            colorFilter = ColorFilter.tint(
+                                if (config.masterEnabled) Color.White else Color(0xFFCBD5E1)
+                            )
                         )
                     }
                     Spacer(Modifier.width(12.dp))
@@ -367,7 +382,7 @@ fun VoiceFlowScreen(
                 }
             ) {
                 config.providers.forEach { profile ->
-                    val hasKey = app.keyStore.hasApiKey(profile.id)
+                    val hasKey = providerHasKeyMap[profile.id] == true
                     val isBusy = busyProviderId == profile.id
                     ProviderProfileCard(
                         profile = profile,
@@ -377,6 +392,7 @@ fun VoiceFlowScreen(
                         onEdit = { editingProvider = profile },
                         onDelete = {
                             app.keyStore.removeApiKey(profile.id)
+                            keyVersion++
                             app.settings.removeProvider(profile.id)
                         },
                         onFetchModels = {
@@ -785,6 +801,7 @@ fun VoiceFlowScreen(
             onDismiss = { showAddProviderDialog = false },
             onSave = { profile, apiKey ->
                 app.keyStore.saveApiKey(profile.id, apiKey)
+                keyVersion++
                 app.settings.upsertProvider(profile, selectAsActive = false)
                 showAddProviderDialog = false
                 if (apiKey.isNotBlank()) {
@@ -819,6 +836,7 @@ fun VoiceFlowScreen(
             onDismiss = { editingProvider = null },
             onSave = { updated, apiKey ->
                 app.keyStore.saveApiKey(updated.id, apiKey)
+                keyVersion++
                 app.settings.upsertProvider(updated, selectAsActive = false)
                 editingProvider = null
                 if (apiKey.isNotBlank()) {
@@ -903,7 +921,11 @@ private fun OrbitConstellationPreview(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            GeminiSparkleIcon(modifier = Modifier.size(22.dp), active = true, pureWhite = true)
+            Image(
+                painter = painterResource(id = R.drawable.ic_voiceflow_emblem),
+                contentDescription = null,
+                modifier = Modifier.size(32.dp)
+            )
         }
 
         // 5 orbiting style nodes

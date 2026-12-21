@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
@@ -79,8 +80,22 @@ class TextInjector(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun isEditableTextTarget(node: AccessibilityNodeInfo?): Boolean {
+    fun isPasswordField(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
+        if (node.isPassword) return true
+        val inputType = node.inputType
+        val cls = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        return (cls == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            )) || (cls == InputType.TYPE_CLASS_NUMBER &&
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+    }
+
+    fun isEditableTextTarget(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null || isPasswordField(node)) return false
         if (node.isEditable) return true
         val cls = node.className?.toString().orEmpty()
         if (cls.contains("EditText", ignoreCase = true) || cls.contains("AutoComplete", ignoreCase = true)) {

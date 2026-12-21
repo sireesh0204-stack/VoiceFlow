@@ -15,6 +15,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.audio.PcmAudioRecorder
 import com.voiceflow.app.data.RefinementStyle
@@ -31,18 +32,26 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Short-lived microphone foreground service that streams 16 kHz PCM audio,
- * pipes live words straight into the active chat/search box as you speak,
- * finalizes cleanly on stop, and guarantees feedback auto-dismissal via DictationBus.
+ * Short-lived foreground service (`microphone|shortService`) that runs ONLY while
+ * actively capturing microphone audio or applying a short rewrite.
+ *
+ * Pre-flight permission & API-key validation happens BEFORE `startForegroundService()`
+ * so `ForegroundServiceDidNotStartInTimeException` can never occur.
  */
 class DictationForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val recorder = PcmAudioRecorder()
 
+    @Volatile
     private var activeEngine: TranscriptionEngine? = null
+
+    @Volatile
     private var activeConfig: TranscriptionRequestConfig? = null
+
+    @Volatile
     private var activeStyle: RefinementStyle = RefinementStyle.NONE
+
     private var latestInterim: String = ""
     private var latestFinal: String = ""
     private var latestAmplitude: Float = 0f
@@ -75,12 +84,38 @@ class DictationForegroundService : Service() {
                 val style = runCatching { RefinementStyle.valueOf(styleName) }.getOrDefault(RefinementStyle.POLISH)
                 rewriteExistingText(text, style)
             }
+            else -> {
+                // Defensive: satisfy foreground contract if started unexpectedly via startForegroundService
+                promoteToForeground("VoiceFlow", isMicActive = false)
+                stopSelfSafely()
+            }
         }
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        stopCurrentCaptureOnly()
+        DictationBus.showFeedback("Session timed out", isError = true)
+        stopSelfSafely()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        onTimeout(startId)
+    }
+
     private fun startDictation(style: RefinementStyle) {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+        // Always satisfy startForeground() first when invoked via startForegroundService()
+        promoteToForeground(
+            title = if (style == RefinementStyle.NONE) "VoiceFlow is listening..." else "Listening (${style.label})...",
+            isMicActive = hasMic
+        )
+
+        if (!hasMic) {
             DictationBus.showFeedback("Grant Microphone permission in VoiceFlow", isError = true)
             stopSelfSafely()
             return
@@ -103,13 +138,7 @@ class DictationForegroundService : Service() {
         latestFinal = ""
         latestAmplitude = 0f
 
-        // Snapshot whatever is already in the chat/search box so live words stream directly at cursor
         DictationBus.emitBoxCommand(LiveBoxCommand.CaptureBaseline)
-
-        promoteToForeground(
-            title = if (style == RefinementStyle.NONE) "VoiceFlow is listening..." else "Listening (${style.label})...",
-            isMicActive = true
-        )
 
         val requestConfig = TranscriptionRequestConfig(
             provider = provider,
@@ -127,18 +156,26 @@ class DictationForegroundService : Service() {
         DictationBus.updateState(DictationState.Connecting(style))
 
         engine.start(object : TranscriptionEngineListener {
+            private fun isCurrentLiveSession(): Boolean {
+                val st = DictationBus.state.value
+                return engine === activeEngine &&
+                    (st is DictationState.Connecting || st is DictationState.Listening)
+            }
+
             override fun onReady() {
+                if (!isCurrentLiveSession()) return
                 emitListeningState(engine.supportsLiveInterim)
             }
 
             override fun onInterimTranscript(text: String) {
+                if (!isCurrentLiveSession()) return
                 latestInterim = text
-                // Stream spoken words LIVE right into the target chat/search box!
                 DictationBus.emitBoxCommand(LiveBoxCommand.UpdateLiveText(text))
                 emitListeningState(engine.supportsLiveInterim)
             }
 
             override fun onFinalTranscriptUpdated(text: String) {
+                if (!isCurrentLiveSession()) return
                 latestFinal = text
                 latestInterim = ""
                 if (text.isNotBlank()) {
@@ -149,6 +186,9 @@ class DictationForegroundService : Service() {
 
             override fun onError(message: String) {
                 serviceScope.launch {
+                    if (engine !== activeEngine) return@launch
+                    activeEngine = null
+                    activeConfig = null
                     recorder.stop()
                     DictationBus.showFeedback(message, isError = true)
                     stopSelfSafely()
@@ -159,6 +199,7 @@ class DictationForegroundService : Service() {
         recorder.start(
             scope = serviceScope,
             onChunk = { bytes, len, amp ->
+                if (engine !== activeEngine) return@start
                 latestAmplitude = amp
                 engine.sendAudioPcm16k(bytes, len)
                 if (DictationBus.state.value is DictationState.Listening) {
@@ -167,6 +208,9 @@ class DictationForegroundService : Service() {
             },
             onError = { err ->
                 serviceScope.launch {
+                    if (engine !== activeEngine) return@launch
+                    activeEngine = null
+                    activeConfig = null
                     engine.cancel()
                     DictationBus.showFeedback(err, isError = true)
                     stopSelfSafely()
@@ -192,12 +236,18 @@ class DictationForegroundService : Service() {
         val engine = activeEngine
         val requestConfig = activeConfig
         if (engine == null || requestConfig == null) {
-            DictationBus.updateState(DictationState.Idle)
+            if (DictationBus.isSessionActive()) {
+                DictationBus.updateState(DictationState.Idle)
+            }
             stopSelfSafely()
             return
         }
 
+        // Clear activeEngine BEFORE awaiting so stale OkHttp callbacks can never flip state back to Listening
+        activeEngine = null
+        activeConfig = null
         recorder.stop()
+
         if (overrideStyle != null && overrideStyle != RefinementStyle.NONE) {
             activeStyle = overrideStyle
         }
@@ -212,14 +262,10 @@ class DictationForegroundService : Service() {
 
         serviceScope.launch {
             try {
-                // Fast finalize: cap wait to 1.2s when we already have live words, 3.5s for REST engines
                 val waitBudgetMs = if (engine.supportsLiveInterim && hasLiveWords) 1200L else 3500L
                 val rawTranscript = engine.finishAndAwaitFinal(timeoutMs = waitBudgetMs)
                     .trim()
                     .ifBlank { latestFinal.trim().ifBlank { latestInterim.trim() } }
-
-                activeEngine = null
-                activeConfig = null
 
                 if (rawTranscript.isBlank()) {
                     DictationBus.emitBoxCommand(LiveBoxCommand.RevertBaseline)
@@ -273,6 +319,9 @@ class DictationForegroundService : Service() {
     }
 
     private fun rewriteExistingText(existingText: String, style: RefinementStyle) {
+        // Always satisfy startForeground() first using SHORT_SERVICE on API 34+ (never type 0!)
+        promoteToForeground(title = "Refining text (${style.label})...", isMicActive = false)
+
         val trimmed = existingText.trim()
         if (trimmed.isEmpty()) {
             startDictation(style)
@@ -291,7 +340,6 @@ class DictationForegroundService : Service() {
             return
         }
 
-        promoteToForeground(title = "Refining text (${style.label})...", isMicActive = false)
         DictationBus.updateState(DictationState.Processing(style, "${style.label}..."))
 
         serviceScope.launch {
@@ -331,9 +379,10 @@ class DictationForegroundService : Service() {
 
     private fun stopCurrentCaptureOnly() {
         recorder.stop()
-        activeEngine?.cancel()
+        val eng = activeEngine
         activeEngine = null
         activeConfig = null
+        eng?.cancel()
     }
 
     private fun promoteToForeground(title: String, isMicActive: Boolean) {
@@ -345,17 +394,19 @@ class DictationForegroundService : Service() {
         )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText("Tap floating stop button when done")
-            .setSmallIcon(com.voiceflow.app.R.drawable.ic_voiceflow_sparkle)
+            .setContentText("Tap floating orb to finish")
+            .setSmallIcon(R.drawable.ic_voiceflow_sparkle)
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openIntent)
             .build()
 
-        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isMicActive) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            0
+        val serviceType = when {
+            isMicActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            !isMicActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
+            else -> 0
         }
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
     }
@@ -384,6 +435,9 @@ class DictationForegroundService : Service() {
 
     override fun onDestroy() {
         stopCurrentCaptureOnly()
+        if (DictationBus.isSessionActive()) {
+            DictationBus.updateState(DictationState.Idle)
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -400,7 +454,24 @@ class DictationForegroundService : Service() {
         const val EXTRA_STYLE = "extra_style"
         const val EXTRA_EXISTING_TEXT = "extra_existing_text"
 
+        /**
+         * Validates mic permission & API config BEFORE calling `startForegroundService()`
+         * to prevent `ForegroundServiceDidNotStartInTimeException` crashes on unconfigured devices.
+         */
         fun startDictation(context: Context, style: RefinementStyle = RefinementStyle.NONE) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                DictationBus.showFeedback("Grant Microphone permission in VoiceFlow", isError = true)
+                return
+            }
+            val app = VoiceFlowApp.instance
+            val cfg = app.settings.current
+            val provider = cfg.activeVoiceProvider()
+            val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
+            if (provider == null || apiKey.isBlank() || cfg.activeVoiceModelId.isBlank()) {
+                DictationBus.showFeedback("Add API key & voice model in VoiceFlow", isError = true)
+                return
+            }
+
             val intent = Intent(context, DictationForegroundService::class.java).apply {
                 action = ACTION_START_DICTATION
                 putExtra(EXTRA_STYLE, style.name)
@@ -415,17 +486,31 @@ class DictationForegroundService : Service() {
                     putExtra(EXTRA_STYLE, overrideStyle.name)
                 }
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun cancel(context: Context) {
+            if (!DictationBus.isSessionActive()) return
             val intent = Intent(context, DictationForegroundService::class.java).apply {
                 action = ACTION_CANCEL
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
 
         fun rewriteExisting(context: Context, text: String, style: RefinementStyle) {
+            if (text.trim().isEmpty()) {
+                startDictation(context, style)
+                return
+            }
+            val app = VoiceFlowApp.instance
+            val cfg = app.settings.current
+            val provider = cfg.activeRewriteProvider()
+            val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
+            if (provider == null || apiKey.isBlank() || cfg.activeRewriteModelId.isBlank()) {
+                DictationBus.showFeedback("Configure a rewrite model in VoiceFlow", isError = true)
+                return
+            }
+
             val intent = Intent(context, DictationForegroundService::class.java).apply {
                 action = ACTION_REWRITE_EXISTING
                 putExtra(EXTRA_EXISTING_TEXT, text)

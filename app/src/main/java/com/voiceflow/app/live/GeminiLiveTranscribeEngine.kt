@@ -79,8 +79,9 @@ class GeminiLiveTranscribeEngine(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (code != 1000 && !closed.get()) {
+                if (!closed.get() && !finishing.get()) {
                     val hint = when (code) {
+                        1000 -> "Live session ended by server"
                         1008 -> "Session rejected (1008): verify API key or model '${config.modelId}'."
                         1007 -> "Invalid setup (1007): ${reason.ifBlank { "check model configuration" }}"
                         else -> "Live session closed ($code): ${reason.ifBlank { "connection ended" }}"
@@ -107,6 +108,7 @@ class GeminiLiveTranscribeEngine(
         val copy = pcmBytes.copyOf(length)
 
         synchronized(lock) {
+            if (closed.get() || finishing.get()) return
             if (!setupCompleted) {
                 preConnectBuffer.addLast(copy)
                 preConnectBufferedBytes += copy.size
@@ -115,10 +117,9 @@ class GeminiLiveTranscribeEngine(
                 }
                 return
             }
+            val ws = webSocket ?: return
+            ws.send(GeminiLiveProtocol.buildAudioChunkJson(copy, copy.size, 16000))
         }
-
-        val ws = webSocket ?: return
-        ws.send(GeminiLiveProtocol.buildAudioChunkJson(copy, copy.size, 16000))
     }
 
     override suspend fun finishAndAwaitFinal(timeoutMs: Long): String {
@@ -148,24 +149,28 @@ class GeminiLiveTranscribeEngine(
     }
 
     private fun handleServerPayload(rawJson: String) {
+        if (closed.get()) return
         val events = GeminiLiveProtocol.parseServerMessage(rawJson)
         for (event in events) {
+            if (closed.get()) return
             when (event) {
                 is LiveServerEvent.SetupComplete -> {
-                    val queued: List<ByteArray>
                     synchronized(lock) {
+                        if (closed.get()) return
                         setupCompleted = true
-                        queued = preConnectBuffer.toList()
-                        preConnectBuffer.clear()
-                        preConnectBufferedBytes = 0
-                    }
-                    val ws = webSocket
-                    if (ws != null) {
-                        for (chunk in queued) {
-                            ws.send(GeminiLiveProtocol.buildAudioChunkJson(chunk, chunk.size, 16000))
-                        }
-                        if (finishing.get()) {
-                            ws.send(GeminiLiveProtocol.buildAudioStreamEndJson())
+                        val ws = webSocket
+                        if (ws != null) {
+                            while (preConnectBuffer.isNotEmpty()) {
+                                val chunk = preConnectBuffer.removeFirst()
+                                ws.send(GeminiLiveProtocol.buildAudioChunkJson(chunk, chunk.size, 16000))
+                            }
+                            preConnectBufferedBytes = 0
+                            if (finishing.get()) {
+                                ws.send(GeminiLiveProtocol.buildAudioStreamEndJson())
+                            }
+                        } else {
+                            preConnectBuffer.clear()
+                            preConnectBufferedBytes = 0
                         }
                     }
                     listener?.onReady()
@@ -195,6 +200,9 @@ class GeminiLiveTranscribeEngine(
                 }
                 is LiveServerEvent.GoAway -> {
                     if (finishing.get()) {
+                        completeFinalIfPending()
+                    } else if (!closed.get()) {
+                        listener?.onError("Live session expired (GoAway)")
                         completeFinalIfPending()
                     }
                 }

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -21,12 +23,16 @@ android {
 
     signingConfigs {
         create("release") {
-            val ks = rootProject.file("keystore/voiceflow-release.jks")
-            if (ks.exists()) {
-                storeFile = ks
-                storePassword = "voiceflow-local-release"
-                keyAlias = "voiceflow"
-                keyPassword = "voiceflow-local-release"
+            val propsFile = rootProject.file("keystore/keystore.properties")
+            if (propsFile.exists()) {
+                val props = Properties().apply { propsFile.inputStream().use { load(it) } }
+                val ksPath = props.getProperty("storeFile")?.let { rootProject.file(it) }
+                if (ksPath != null && ksPath.exists()) {
+                    storeFile = ksPath
+                    storePassword = props.getProperty("storePassword") ?: System.getenv("VOICEFLOW_STORE_PASSWORD")
+                    keyAlias = props.getProperty("keyAlias") ?: System.getenv("VOICEFLOW_KEY_ALIAS")
+                    keyPassword = props.getProperty("keyPassword") ?: System.getenv("VOICEFLOW_KEY_PASSWORD")
+                }
             }
         }
     }

@@ -57,6 +57,14 @@ class TextSpliceAndWavEncoderTest {
             "Quick update, the build is ready.",
             PhraseRewriteService.cleanOutput("Quick update -- the build is ready.")
         )
+        assertEquals(
+            "No unspaced, dashes either.",
+            PhraseRewriteService.cleanOutput("No unspaced--dashes either.")
+        )
+        assertEquals(
+            "Leading dash removed.",
+            PhraseRewriteService.cleanOutput("— Leading dash removed.")
+        )
         assertTrue(PhraseRewriteService.supportsThinkingLevel("gemini-4-hydrogen"))
         assertTrue(PhraseRewriteService.supportsThinkingLevel("gemini-4-helium"))
         assertTrue(!PhraseRewriteService.supportsThinkingLevel("gemini-2.5-flash"))

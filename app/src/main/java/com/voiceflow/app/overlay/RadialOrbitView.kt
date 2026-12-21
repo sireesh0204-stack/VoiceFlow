@@ -1,6 +1,8 @@
 package com.voiceflow.app.overlay
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -15,6 +17,7 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.View
+import com.voiceflow.app.R
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.service.DictationState
 import kotlin.math.hypot
@@ -102,17 +105,44 @@ class RadialOrbitView(context: Context) : View(context) {
     private val bodyMatrix = Matrix()
     private val auraMatrix = Matrix()
     private val satShaderMatrix = Matrix()
+    private val shadowMatrix = Matrix()
+    private val specMatrix = Matrix()
     private val reusableRect = RectF()
     private val mainStarPath = Path()
     private val miniStarPath = Path()
     private val polishPath = Path()
+
+    // Cached unit-radius shaders transformed via Matrix (zero per-frame RadialGradient allocations!)
+    private val unitAmbientShadowShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(Color.argb(105, 6, 8, 22), Color.argb(45, 6, 8, 22), Color.argb(0, 6, 8, 22)),
+        floatArrayOf(0.35f, 0.72f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val unitKeyShadowShader = RadialGradient(
+        0f,
+        0f,
+        1f,
+        intArrayOf(Color.argb(82, 0, 0, 0), Color.argb(0, 0, 0, 0)),
+        floatArrayOf(0.55f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val unitGlassSpecShader = RadialGradient(
+        -0.30f,
+        -0.34f,
+        0.90f,
+        intArrayOf(Color.argb(95, 255, 255, 255), Color.argb(0, 255, 255, 255)),
+        floatArrayOf(0f, 1f),
+        Shader.TileMode.CLAMP
+    )
 
     // Cached orb shaders
     private var cachedCenterX = Float.NaN
     private var cachedCenterY = Float.NaN
     private var cachedOrbBodyShader: LinearGradient? = null
     private var cachedAuraSweepShader: SweepGradient? = null
-    private var cachedGlassSpecShader: RadialGradient? = null
 
     // Cached animated Google-color gradient shaders for the 5 orbiting buttons (origin-centered, transformed per button)
     private val googleSatShaders: Array<LinearGradient>
@@ -135,6 +165,10 @@ class RadialOrbitView(context: Context) : View(context) {
     private val geminiSparklePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+    private val emblemBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val emblemBitmap: Bitmap? = runCatching {
+        BitmapFactory.decodeResource(context.resources, R.drawable.ic_voiceflow_emblem)
+    }.getOrNull()
     private val feedbackGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.6f)
@@ -187,7 +221,20 @@ class RadialOrbitView(context: Context) : View(context) {
 
             stepPhysics(now, dt)
             invalidate()
-            postOnAnimation(this)
+
+            // Full 120Hz when active/orbiting/springing; gentle 30Hz throttle when calm idle to save battery!
+            val isCalmIdle = displayMode == DisplayMode.COMPACT_ORB &&
+                dictationState is DictationState.Idle &&
+                !isHoldingForOrbit &&
+                orbScaleSpring.isSettled &&
+                listenIntensitySpring.isSettled &&
+                voiceEnergySpring.isSettled &&
+                holdChargeSpring.isSettled
+            if (isCalmIdle) {
+                postDelayed(this, 33L)
+            } else {
+                postOnAnimation(this)
+            }
         }
     }
 
@@ -392,44 +439,32 @@ class RadialOrbitView(context: Context) : View(context) {
             ),
             null
         )
-
-        cachedGlassSpecShader = RadialGradient(
-            cx - r * 0.30f,
-            cy - r * 0.34f,
-            r * 0.90f,
-            intArrayOf(Color.argb(95, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP
-        )
     }
 
     private fun drawSoftShadow(canvas: Canvas, cx: Float, cy: Float, radius: Float, elevated: Boolean = false) {
         val offsetY = dp(if (elevated) 5.5f else 3.5f)
         val spread = radius * (if (elevated) 1.48f else 1.34f)
-        ambientShadowPaint.shader = RadialGradient(
-            cx,
-            cy + offsetY,
-            spread,
-            intArrayOf(
-                Color.argb(if (elevated) 115 else 90, 6, 8, 22),
-                Color.argb(if (elevated) 52 else 36, 6, 8, 22),
-                Color.argb(0, 6, 8, 22)
-            ),
-            floatArrayOf(0.35f, 0.72f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        shadowMatrix.setScale(spread, spread)
+        shadowMatrix.postTranslate(cx, cy + offsetY)
+        unitAmbientShadowShader.setLocalMatrix(shadowMatrix)
+        ambientShadowPaint.shader = unitAmbientShadowShader
+        ambientShadowPaint.alpha = if (elevated) 255 else 210
         canvas.drawCircle(cx, cy + offsetY, spread, ambientShadowPaint)
 
-        // Tighter contact key shadow right beneath the sphere
-        keyShadowPaint.shader = RadialGradient(
-            cx,
-            cy + dp(2.2f),
-            radius * 1.12f,
-            intArrayOf(Color.argb(85, 0, 0, 0), Color.argb(0, 0, 0, 0)),
-            floatArrayOf(0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy + dp(2.2f), radius * 1.12f, keyShadowPaint)
+        val keyR = radius * 1.12f
+        shadowMatrix.setScale(keyR, keyR)
+        shadowMatrix.postTranslate(cx, cy + dp(2.2f))
+        unitKeyShadowShader.setLocalMatrix(shadowMatrix)
+        keyShadowPaint.shader = unitKeyShadowShader
+        canvas.drawCircle(cx, cy + dp(2.2f), keyR, keyShadowPaint)
+    }
+
+    private fun drawGlassSpecular(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        specMatrix.setScale(radius, radius)
+        specMatrix.postTranslate(cx, cy)
+        unitGlassSpecShader.setLocalMatrix(specMatrix)
+        glassSpecPaint.shader = unitGlassSpecShader
+        canvas.drawCircle(cx, cy, radius, glassSpecPaint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -513,9 +548,8 @@ class RadialOrbitView(context: Context) : View(context) {
         }
         canvas.drawCircle(cx, cy, r, micFillPaint)
 
-        // Subtle glass specular highlight (gives rich 3D depth without any white border stroke)
-        glassSpecPaint.shader = cachedGlassSpecShader
-        canvas.drawCircle(cx, cy, r, glassSpecPaint)
+        // Subtle glass specular highlight (cached shader, zero per-frame allocation)
+        drawGlassSpecular(canvas, cx, cy, r)
 
         // Subtle purple charge progress arc ONLY while actively holding for orbit
         if (charge > 0.04f && !isOrbitOpen) {
@@ -550,29 +584,30 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawPoint(cx, cy + dp(5.6f), feedbackGlyphPaint)
             }
         } else {
+            // Render the custom Nano Banana VoiceFlow emblem centered on top of the untouched Gemini Blue gradient fill
             canvas.save()
-            val starRotation = when {
-                isOrbitOpen -> 45f + 5f * sin(animTimeSec * 2.8f)
-                state is DictationState.Processing -> (animTimeSec * 190f) % 360f
-                state is DictationState.Listening -> 10f * sin(animTimeSec * 3.8f)
-                else -> charge * 45f + 3f * sin(animTimeSec * 1.8f)
+            val emblemTilt = when {
+                isOrbitOpen -> 4f * sin(animTimeSec * 2.8f)
+                state is DictationState.Processing -> 10f * sin(animTimeSec * 5.2f)
+                state is DictationState.Listening -> 5f * sin(animTimeSec * 3.8f)
+                else -> charge * 18f + 2f * sin(animTimeSec * 1.8f)
             }
-            val starPulse = scale * (1f + 0.05f * sin(animTimeSec * 3.6f) + 0.11f * voice)
+            val emblemPulse = scale * (1f + 0.045f * sin(animTimeSec * 3.4f) + 0.12f * voice)
             canvas.translate(cx, cy)
-            canvas.rotate(starRotation)
-            canvas.scale(starPulse, starPulse)
+            canvas.rotate(emblemTilt)
+            canvas.scale(emblemPulse, emblemPulse)
 
-            geminiSparklePaint.shader = null
-            geminiSparklePaint.color = Color.WHITE
-            canvas.drawPath(mainStarPath, geminiSparklePaint)
+            val bmp = emblemBitmap
+            if (bmp != null) {
+                val half = micRadiusPx * 0.78f
+                reusableRect.set(-half, -half, half, half)
+                canvas.drawBitmap(bmp, null, reusableRect, emblemBitmapPaint)
+            } else {
+                geminiSparklePaint.shader = null
+                geminiSparklePaint.color = Color.WHITE
+                canvas.drawPath(mainStarPath, geminiSparklePaint)
+            }
             canvas.restore()
-
-            val twinkle = 0.65f + 0.35f * sin(animTimeSec * (4.0f + 3.0f * activeAmt) + 1.1f)
-            val miniCx = cx + r * 0.42f
-            val miniCy = cy - r * 0.42f
-            buildStarPathInto(miniStarPath, miniCx, miniCy, dp(3.1f) * twinkle * scale)
-            geminiSparklePaint.color = Color.argb((230 * twinkle).toInt(), 255, 255, 255)
-            canvas.drawPath(miniStarPath, geminiSparklePaint)
         }
     }
 
@@ -613,16 +648,8 @@ class RadialOrbitView(context: Context) : View(context) {
             satFillPaint.shader = shader
             canvas.drawCircle(sx, sy, radius, satFillPaint)
 
-            // Subtle glossy top-left specular highlight for jewel finish
-            glassSpecPaint.shader = RadialGradient(
-                sx - radius * 0.30f,
-                sy - radius * 0.34f,
-                radius * 0.90f,
-                intArrayOf(Color.argb(90, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(sx, sy, radius, glassSpecPaint)
+            // Subtle glossy top-left specular highlight (zero per-frame allocation)
+            drawGlassSpecular(canvas, sx, sy, radius)
 
             // Centered bold white modern icon ONLY (zero text labels inside the circle!)
             val glyphScale = satScaleSprings[i].value.coerceIn(0.92f, 1.24f) * bloom.coerceAtMost(1f)

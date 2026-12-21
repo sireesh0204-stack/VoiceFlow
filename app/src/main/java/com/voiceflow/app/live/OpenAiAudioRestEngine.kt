@@ -3,6 +3,8 @@ package com.voiceflow.app.live
 import com.voiceflow.app.audio.WavEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -29,6 +31,9 @@ class OpenAiAudioRestEngine(
     private val pcmBuffer = ByteArrayOutputStream(160_000)
     private val cancelled = AtomicBoolean(false)
     private var listener: TranscriptionEngineListener? = null
+
+    @Volatile
+    private var inFlightCall: Call? = null
 
     override fun start(listener: TranscriptionEngineListener) {
         this.listener = listener
@@ -80,24 +85,34 @@ class OpenAiAudioRestEngine(
             .post(bodyBuilder.build())
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val msg = runCatching {
-                    JSONObject(responseText).optJSONObject("error")?.optString("message")
-                }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
-                throw IllegalStateException("Transcription failed: $msg")
+        val call = client.newCall(request)
+        inFlightCall = call
+        try {
+            withTimeout(timeoutMs.coerceAtLeast(15_000L)) {
+                call.execute().use { response ->
+                    val responseText = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val msg = runCatching {
+                            JSONObject(responseText).optJSONObject("error")?.optString("message")
+                        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
+                        throw IllegalStateException("Transcription failed: $msg")
+                    }
+                    val parsed = runCatching { JSONObject(responseText).optString("text", "") }
+                        .getOrDefault(responseText)
+                        .trim()
+                    listener?.onFinalTranscriptUpdated(parsed)
+                    parsed
+                }
             }
-            val parsed = runCatching { JSONObject(responseText).optString("text", "") }
-                .getOrDefault(responseText)
-                .trim()
-            listener?.onFinalTranscriptUpdated(parsed)
-            parsed
+        } finally {
+            inFlightCall = null
         }
     }
 
     override fun cancel() {
         cancelled.set(true)
+        inFlightCall?.cancel()
+        inFlightCall = null
         synchronized(lock) { pcmBuffer.reset() }
     }
 
@@ -122,6 +137,9 @@ class GeminiAudioRestEngine(
     private val pcmBuffer = ByteArrayOutputStream(160_000)
     private val cancelled = AtomicBoolean(false)
     private var listener: TranscriptionEngineListener? = null
+
+    @Volatile
+    private var inFlightCall: Call? = null
 
     override fun start(listener: TranscriptionEngineListener) {
         this.listener = listener
@@ -181,19 +199,29 @@ class GeminiAudioRestEngine(
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                throw IllegalStateException("Gemini audio HTTP ${response.code}")
+        val call = client.newCall(request)
+        inFlightCall = call
+        try {
+            withTimeout(timeoutMs.coerceAtLeast(15_000L)) {
+                call.execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Gemini audio HTTP ${response.code}")
+                    }
+                    val text = extractGeminiResponseText(body)
+                    listener?.onFinalTranscriptUpdated(text)
+                    text
+                }
             }
-            val text = extractGeminiResponseText(body)
-            listener?.onFinalTranscriptUpdated(text)
-            text
+        } finally {
+            inFlightCall = null
         }
     }
 
     override fun cancel() {
         cancelled.set(true)
+        inFlightCall?.cancel()
+        inFlightCall = null
         synchronized(lock) { pcmBuffer.reset() }
     }
 
