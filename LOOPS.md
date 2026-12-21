@@ -3,3 +3,4 @@
 - `8ee6798` | B1-B3/S1-S12 fixes + Nano Banana icon | gate: pass | review: done
 - `b578570` | 3D Gemini Blue pill + SF1/SF2 fixes | gate: pass | review: skipped (personal test on primary phone)
 - `1f6e204` | Prismatic Smoked Graphite glass UI, 4s/4s breath + 10s fade, 6s undo, history, QS tile, gemini-helium default | gate: pass | review: skipped (personal test on primary phone)
+- `3778183` | 120Hz smoothness: Choreographer VSYNC, A11y IPC coalescing, zero-alloc overlay & Compose shader cache | gate: pass | review: skipped (personal test on primary phone)
