@@ -23,20 +23,35 @@ data class ModelDiscoveryResult(
  */
 object ModelClassifier {
 
-    private val VOICE_KEYWORDS = listOf(
+    private val TRANSCRIBE_KEYWORDS = listOf(
         "transcribe",
         "whisper",
-        "realtime",
         "voxtral",
-        "audio",
-        "speech",
         "stt",
+        "speech-to-text",
         "nova-",
         "distil-whisper",
         "sensevoice",
         "parakeet",
-        "canary",
-        "-live"
+        "canary"
+    )
+
+    private val FAST_GEMINI_REWRITE_KEYWORDS = listOf(
+        "helium",
+        "hydrogen",
+        "flash"
+    )
+
+    private val FAST_OPENAI_REWRITE_KEYWORDS = listOf(
+        "helium",
+        "hydrogen",
+        "flash",
+        "mini",
+        "lite",
+        "instant",
+        "haiku",
+        "small",
+        "fast"
     )
 
     private val NON_VOICE_EXCLUSIONS = listOf(
@@ -50,7 +65,8 @@ object ModelClassifier {
         "embed-",
         "moderation",
         "dall-e",
-        "rerank"
+        "rerank",
+        "live-translate"
     )
 
     private val NON_REWRITE_EXCLUSIONS = listOf(
@@ -68,8 +84,36 @@ object ModelClassifier {
         "dall-e",
         "rerank",
         "live-translate",
-        "genie"
+        "genie",
+        "nano-banana",
+        "-image",
+        "omni",
+        "decision",
+        "audio-preview",
+        "voxtral",
+        "realtime"
     )
+
+    fun isTranscribeVoiceModel(modelId: String, providerType: ApiProviderType): Boolean {
+        val lower = modelId.removePrefix("models/").lowercase().trim()
+        if (lower.isEmpty()) return false
+        if (NON_VOICE_EXCLUSIONS.any { lower.contains(it) }) return false
+        return when (providerType) {
+            ApiProviderType.GEMINI -> lower.contains("transcribe")
+            ApiProviderType.OPENAI_COMPATIBLE -> TRANSCRIBE_KEYWORDS.any { lower.contains(it) }
+        }
+    }
+
+    fun isFastFlashRewriteModel(modelId: String, providerType: ApiProviderType): Boolean {
+        val lower = modelId.removePrefix("models/").lowercase().trim()
+        if (lower.isEmpty()) return false
+        if (NON_REWRITE_EXCLUSIONS.any { lower.contains(it) }) return false
+        if (lower.contains("-live")) return false
+        return when (providerType) {
+            ApiProviderType.GEMINI -> FAST_GEMINI_REWRITE_KEYWORDS.any { lower.contains(it) }
+            ApiProviderType.OPENAI_COMPATIBLE -> FAST_OPENAI_REWRITE_KEYWORDS.any { lower.contains(it) }
+        }
+    }
 
     fun parseGeminiModelsJson(rawJson: String): Pair<List<DiscoveredModel>, String?> {
         val root = JSONObject(rawJson)
@@ -97,27 +141,18 @@ object ModelClassifier {
                 val lower = id.lowercase()
                 val supportsBidi = methods.any { it.equals("bidiGenerateContent", ignoreCase = true) }
                 val supportsGenerate = methods.any { it.equals("generateContent", ignoreCase = true) }
-                val excludedFromVoice = NON_VOICE_EXCLUSIONS.any { lower.contains(it) }
-                val isTranslateOnly = lower.contains("live-translate")
 
-                val isVoice = !excludedFromVoice && !isTranslateOnly && (
-                    supportsBidi ||
-                        lower.contains("transcribe") ||
-                        lower.contains("audio") ||
-                        lower.contains("-live")
-                    )
+                val isVoice = isTranscribeVoiceModel(id, ApiProviderType.GEMINI)
 
                 val transport = when {
+                    !isVoice -> null
                     supportsBidi || lower.contains("transcribe-live") || lower.contains("-live") ->
                         VoiceTransport.GEMINI_LIVE_WS
-                    supportsGenerate && !excludedFromVoice ->
+                    else ->
                         VoiceTransport.GEMINI_AUDIO_REST
-                    else -> null
                 }
 
-                val isRewrite = supportsGenerate &&
-                    NON_REWRITE_EXCLUSIONS.none { lower.contains(it) } &&
-                    !lower.contains("-live")
+                val isRewrite = supportsGenerate && isFastFlashRewriteModel(id, ApiProviderType.GEMINI)
 
                 add(
                     DiscoveredModel(
@@ -146,8 +181,7 @@ object ModelClassifier {
                 if (id.isEmpty()) continue
 
                 val lower = id.lowercase()
-                val excludedFromVoice = NON_VOICE_EXCLUSIONS.any { lower.contains(it) }
-                val isVoice = !excludedFromVoice && VOICE_KEYWORDS.any { lower.contains(it) }
+                val isVoice = isTranscribeVoiceModel(id, ApiProviderType.OPENAI_COMPATIBLE)
 
                 val transport = when {
                     !isVoice -> null
@@ -156,10 +190,7 @@ object ModelClassifier {
                     else -> VoiceTransport.OPENAI_AUDIO_REST
                 }
 
-                val isRewrite = NON_REWRITE_EXCLUSIONS.none { lower.contains(it) } &&
-                    !lower.contains("realtime") &&
-                    !lower.contains("audio-preview") &&
-                    !lower.contains("voxtral")
+                val isRewrite = isFastFlashRewriteModel(id, ApiProviderType.OPENAI_COMPATIBLE)
 
                 add(
                     DiscoveredModel(
@@ -181,9 +212,17 @@ object ModelClassifier {
             .filter { it.isVoiceCapable }
             .sortedWith(compareBy<DiscoveredModel> { voicePriorityRank(it) }.thenBy { it.id })
 
-        val rewriteModels = unique
-            .filter { it.isRewriteCapable }
-            .sortedWith(compareBy<DiscoveredModel> { rewritePriorityRank(it) }.thenBy { it.id })
+        // Prefer fast Flash/Hydrogen/Helium/Mini rewrite models; if an unknown custom OpenAI server
+        // has zero matching fast names, fall back to its non-excluded text models so it stays usable.
+        val fastRewrite = unique.filter { it.isRewriteCapable }
+        val rewriteModels = (if (fastRewrite.isNotEmpty()) {
+            fastRewrite
+        } else {
+            unique.filter { m ->
+                val lower = m.id.lowercase()
+                !m.isVoiceCapable && NON_REWRITE_EXCLUSIONS.none { lower.contains(it) } && !lower.contains("-live")
+            }
+        }).sortedWith(compareBy<DiscoveredModel> { rewritePriorityRank(it) }.thenBy { it.id })
 
         return ModelDiscoveryResult(
             voiceModels = voiceModels,

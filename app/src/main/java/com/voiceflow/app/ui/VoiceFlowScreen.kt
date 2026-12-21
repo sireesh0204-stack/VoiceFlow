@@ -47,6 +47,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,8 +82,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -123,6 +123,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.accessibility.VoiceFlowAccessibilityService
@@ -137,6 +139,7 @@ import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.data.VoiceFlowSettings
 import com.voiceflow.app.live.GeminiLiveProtocol
 import com.voiceflow.app.live.GeminiLiveTranscribeEngine
+import com.voiceflow.app.provider.ModelClassifier
 import com.voiceflow.app.provider.ModelDiscoveryService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -712,14 +715,15 @@ fun VoiceFlowScreen(
                                         activeVoiceProvider.voiceModels.firstOrNull()?.id.orEmpty()
                                     }
                                     val orderedVoiceModels = remember(activeVoiceProvider, defaultVoiceId) {
-                                        ModelDropdownHelper.buildOrderedModels(
-                                            primaryModels = activeVoiceProvider.voiceModels,
-                                            allModels = activeVoiceProvider.allModels,
+                                        ModelDropdownHelper.buildVoiceTranscribeModels(
+                                            provider = activeVoiceProvider,
                                             defaultModelId = defaultVoiceId
                                         )
                                     }
 
                                     ModelDropdownPicker(
+                                        pickerTitle = "Live Voice Model",
+                                        searchPlaceholder = "Search transcribe models (e.g. transcribe, live, whisper)...",
                                         selectedModelId = config.activeVoiceModelId,
                                         defaultModelId = defaultVoiceId,
                                         models = orderedVoiceModels,
@@ -822,14 +826,15 @@ fun VoiceFlowScreen(
                                         activeRewriteProvider.rewriteModels.firstOrNull()?.id.orEmpty()
                                     }
                                     val orderedRewriteModels = remember(activeRewriteProvider, defaultRewriteId) {
-                                        ModelDropdownHelper.buildOrderedModels(
-                                            primaryModels = activeRewriteProvider.rewriteModels,
-                                            allModels = activeRewriteProvider.allModels,
+                                        ModelDropdownHelper.buildFastRewriteModels(
+                                            provider = activeRewriteProvider,
                                             defaultModelId = defaultRewriteId
                                         )
                                     }
 
                                     ModelDropdownPicker(
+                                        pickerTitle = "Phrase Rewrite Model",
+                                        searchPlaceholder = "Search fast models (e.g. helium, hydrogen, flash)...",
                                         selectedModelId = config.activeRewriteModelId,
                                         defaultModelId = defaultRewriteId,
                                         models = orderedRewriteModels,
@@ -947,7 +952,7 @@ fun VoiceFlowScreen(
                                         .padding(10.dp)
                                 ) {
                                     Text(
-                                        text = "Tip: Pin the \"VoiceFlow\" Quick Settings tile to toggle the pill anytime after dismissing it to ×. On HyperOS, enable \"Allow restricted settings\" in App info if Accessibility is grayed out.",
+                                        text = "Tip: Dragging the pill to × hides it only for the current typing session (it returns automatically on your next text box or app). Pin the \"VoiceFlow\" Quick Settings tile to pause/resume globally. On HyperOS, enable \"Allow restricted settings\" in App info if Accessibility is grayed out.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = VoiceFlowTokens.SilverMuted
                                     )
@@ -1813,21 +1818,45 @@ private fun CompactSmokedAction(
 }
 
 /**
- * Pure JVM-testable ordering helper ensuring the provider's default model is ALWAYS pinned
- * at index 0 in the model dropdown, followed by primary capability models, then any remaining
- * discovered models with zero duplicates.
+ * Pure JVM-testable filtering, ordering, and keyword-search helper for VoiceFlow model dropdowns:
+ * - Voice dropdown: strictly transcribe/STT models ONLY (e.g., gemini-transcribe-live-1), default pinned first.
+ * - Rewrite dropdown: strictly fast Flash / Hydrogen / Helium models ONLY (e.g., gemini-helium), default pinned first.
+ * - Keyword search: case-insensitive match across model ID, display name, and transport badge.
  */
 object ModelDropdownHelper {
-    fun buildOrderedModels(
-        primaryModels: List<DiscoveredModel>,
-        allModels: List<DiscoveredModel>,
+    fun buildVoiceTranscribeModels(
+        provider: ApiProviderProfile,
         defaultModelId: String
     ): List<DiscoveredModel> {
-        val combined = (primaryModels + allModels).distinctBy { it.id }
-        val cleanDefault = defaultModelId.trim()
-        if (cleanDefault.isEmpty()) return combined
+        val pool = (provider.voiceModels + provider.allModels).distinctBy { it.id }
+        val filtered = pool.filter { ModelClassifier.isTranscribeVoiceModel(it.id, provider.type) }
+        return pinDefaultFirst(filtered, defaultModelId)
+    }
 
-        val existingDefault = combined.firstOrNull { it.id == cleanDefault }
+    fun buildFastRewriteModels(
+        provider: ApiProviderProfile,
+        defaultModelId: String
+    ): List<DiscoveredModel> {
+        val pool = (provider.rewriteModels + provider.allModels).distinctBy { it.id }
+        val strictFast = pool.filter { ModelClassifier.isFastFlashRewriteModel(it.id, provider.type) }
+        val selected = if (strictFast.isNotEmpty() || provider.type == ApiProviderType.GEMINI) {
+            strictFast
+        } else {
+            // Custom self-hosted OpenAI-compatible server fallback if it has no flash/mini/lite names
+            provider.rewriteModels
+        }
+        return pinDefaultFirst(selected, defaultModelId)
+    }
+
+    fun pinDefaultFirst(
+        models: List<DiscoveredModel>,
+        defaultModelId: String
+    ): List<DiscoveredModel> {
+        val unique = models.distinctBy { it.id }
+        val cleanDefault = defaultModelId.trim()
+        if (cleanDefault.isEmpty()) return unique
+
+        val existingDefault = unique.firstOrNull { it.id == cleanDefault }
         val defaultEntry = existingDefault ?: DiscoveredModel(
             id = cleanDefault,
             displayName = cleanDefault,
@@ -1835,12 +1864,35 @@ object ModelDropdownHelper {
             isRewriteCapable = true,
             voiceTransport = null
         )
-        return listOf(defaultEntry) + combined.filterNot { it.id == cleanDefault }
+        return listOf(defaultEntry) + unique.filterNot { it.id == cleanDefault }
+    }
+
+    fun filterByKeyword(
+        models: List<DiscoveredModel>,
+        query: String
+    ): List<DiscoveredModel> {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return models
+        val tokens = needle.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return models.filter { m ->
+            val haystack = buildString {
+                append(m.id.lowercase())
+                append(' ')
+                append(m.displayName.lowercase())
+                m.voiceTransport?.badge?.let {
+                    append(' ')
+                    append(it.lowercase())
+                }
+            }
+            tokens.all { haystack.contains(it) }
+        }
     }
 }
 
 @Composable
 private fun ModelDropdownPicker(
+    pickerTitle: String,
+    searchPlaceholder: String,
     selectedModelId: String,
     defaultModelId: String,
     models: List<DiscoveredModel>,
@@ -1849,6 +1901,7 @@ private fun ModelDropdownPicker(
     onSelectModel: (String) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(160),
@@ -1857,159 +1910,277 @@ private fun ModelDropdownPicker(
     val selectedModel = models.firstOrNull { it.id == selectedModelId }
     val isDefaultSelected = defaultModelId.isNotBlank() && selectedModelId == defaultModelId
 
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-                .background(VoiceFlowTokens.SmokedInputFill)
-                .border(
-                    1.dp,
-                    if (expanded) VoiceFlowTokens.PrimaryLightBlue
-                    else VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f),
-                    RoundedCornerShape(VoiceFlowTokens.RadiusSm)
-                )
-                .clickable(enabled = models.isNotEmpty()) { expanded = !expanded }
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = selectedModelId.ifBlank { emptyHint },
-                    style = VoiceFlowTokens.MonoSm,
-                    color = if (selectedModelId.isNotBlank()) VoiceFlowTokens.OnSurface else VoiceFlowTokens.SilverSubtle,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isDefaultSelected) {
-                        Box(
-                            modifier = Modifier
-                                .clip(VoiceFlowTokens.PillShape)
-                                .background(VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.30f))
-                                .border(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f), VoiceFlowTokens.PillShape)
-                                .padding(horizontal = 7.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = "Default",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = VoiceFlowTokens.PrimaryLightBlue
-                            )
-                        }
-                    }
-                    if (showTransportBadge && selectedModel?.voiceTransport != null) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+            .background(VoiceFlowTokens.SmokedInputFill)
+            .border(
+                1.dp,
+                if (expanded) VoiceFlowTokens.PrimaryLightBlue
+                else VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f),
+                RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+            )
+            .clickable(enabled = models.isNotEmpty()) {
+                searchQuery = ""
+                expanded = true
+            }
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = selectedModelId.ifBlank { emptyHint },
+                style = VoiceFlowTokens.MonoSm,
+                color = if (selectedModelId.isNotBlank()) VoiceFlowTokens.OnSurface else VoiceFlowTokens.SilverSubtle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isDefaultSelected) {
+                    Box(
+                        modifier = Modifier
+                            .clip(VoiceFlowTokens.PillShape)
+                            .background(VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.30f))
+                            .border(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f), VoiceFlowTokens.PillShape)
+                            .padding(horizontal = 7.dp, vertical = 1.dp)
+                    ) {
                         Text(
-                            text = selectedModel.voiceTransport.badge,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VoiceFlowTokens.LiveWsMint
-                        )
-                    } else if (models.size > 1) {
-                        Text(
-                            text = "${models.size} models available",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = VoiceFlowTokens.SilverSubtle
+                            text = "Default",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VoiceFlowTokens.PrimaryLightBlue
                         )
                     }
                 }
+                if (showTransportBadge && selectedModel?.voiceTransport != null) {
+                    Text(
+                        text = selectedModel.voiceTransport.badge,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VoiceFlowTokens.LiveWsMint
+                    )
+                } else if (models.isNotEmpty()) {
+                    Text(
+                        text = "${models.size} ${if (models.size == 1) "model" else "models"} · Tap to search",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VoiceFlowTokens.SilverSubtle
+                    )
+                }
             }
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = "Choose model",
-                tint = VoiceFlowTokens.SilverAccent,
-                modifier = Modifier
-                    .size(20.dp)
-                    .rotate(chevronRotation)
-            )
         }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = Color(0xFF141824),
-            shape = RoundedCornerShape(VoiceFlowTokens.RadiusMd),
-            border = BorderStroke(1.dp, VoiceFlowTokens.SilverAccent.copy(alpha = 0.18f)),
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.Rounded.KeyboardArrowDown,
+            contentDescription = "Choose model",
+            tint = VoiceFlowTokens.SilverAccent,
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .heightIn(max = 320.dp)
+                .size(20.dp)
+                .rotate(chevronRotation)
+        )
+    }
+
+    if (expanded) {
+        val filteredModels = remember(models, searchQuery) {
+            ModelDropdownHelper.filterByKeyword(models, searchQuery)
+        }
+        Dialog(
+            onDismissRequest = { expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            models.forEachIndexed { idx, model ->
-                val isSelected = model.id == selectedModelId
-                val isDefault = defaultModelId.isNotBlank() && model.id == defaultModelId
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .imePadding()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(VoiceFlowTokens.RadiusXl))
+                        .background(Color(0xF7111520))
+                        .border(1.dp, VoiceFlowTokens.SmokedGlassRimBrush, RoundedCornerShape(VoiceFlowTokens.RadiusXl))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = pickerTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = VoiceFlowTokens.OnSurface
+                        )
+                        IconButton(
+                            onClick = { expanded = false },
+                            modifier = Modifier.size(30.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = VoiceFlowTokens.SilverMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // Keyword search box (suppressed from spawning VoiceFlow floating pill!)
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = searchPlaceholder,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = VoiceFlowTokens.SilverMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.size(28.dp)
                                 ) {
-                                    Text(
-                                        text = model.id,
-                                        style = VoiceFlowTokens.MonoXs,
-                                        color = if (isSelected) Color.White else VoiceFlowTokens.OnSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear search",
+                                        tint = VoiceFlowTokens.SilverMuted,
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    if (isDefault) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(VoiceFlowTokens.PillShape)
-                                                .background(VoiceFlowTokens.GeminiBlueDeep)
-                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                }
+                            }
+                        } else null,
+                        textStyle = VoiceFlowTokens.MonoXs,
+                        singleLine = true,
+                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                        colors = smokedInputColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+                    )
+
+                    if (filteredModels.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 22.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No models matching \"$searchQuery\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = VoiceFlowTokens.SilverMuted
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            itemsIndexed(
+                                items = filteredModels,
+                                key = { _, m -> m.id }
+                            ) { idx, model ->
+                                val isSelected = model.id == selectedModelId
+                                val isDefault = defaultModelId.isNotBlank() && model.id == defaultModelId
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+                                        .background(
+                                            if (isSelected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f)
+                                            else VoiceFlowTokens.SmokedGlassSubFill
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isSelected) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.70f)
+                                            else VoiceFlowTokens.SilverAccent.copy(alpha = 0.08f),
+                                            RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+                                        )
+                                        .clickable {
+                                            expanded = false
+                                            onSelectModel(model.id)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = "Default",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color.White
+                                                text = model.id,
+                                                style = VoiceFlowTokens.MonoXs,
+                                                color = if (isSelected) Color.White else VoiceFlowTokens.OnSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (isDefault) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(VoiceFlowTokens.PillShape)
+                                                        .background(VoiceFlowTokens.GeminiBlueDeep)
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Default",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color.White
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (showTransportBadge && model.voiceTransport != null) {
+                                            Text(
+                                                text = model.voiceTransport.badge,
+                                                fontSize = 11.sp,
+                                                color = VoiceFlowTokens.LiveWsMint
                                             )
                                         }
                                     }
+                                    if (isSelected) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = VoiceFlowTokens.PrimaryLightBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
-                                if (showTransportBadge && model.voiceTransport != null) {
-                                    Text(
-                                        text = model.voiceTransport.badge,
-                                        fontSize = 11.sp,
-                                        color = VoiceFlowTokens.LiveWsMint
+
+                                if (idx == 0 && isDefault && searchQuery.isBlank() && filteredModels.size > 1) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                        color = VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
                                     )
                                 }
                             }
-                            if (isSelected) {
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Selected",
-                                    tint = VoiceFlowTokens.PrimaryLightBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
                         }
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelectModel(model.id)
-                    },
-                    modifier = Modifier.background(
-                        if (isSelected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.20f)
-                        else Color.Transparent
-                    )
-                )
-                if (idx == 0 && isDefault && models.size > 1) {
-                    HorizontalDivider(color = VoiceFlowTokens.SilverAccent.copy(alpha = 0.12f))
+                    }
                 }
             }
         }

@@ -7,7 +7,8 @@ data class InputScopeSnapshot(
     val editableFocused: Boolean,
     val isPasswordFocused: Boolean,
     val isSuppressedField: Boolean,
-    val isDictationOrOrbitActive: Boolean
+    val isDictationOrOrbitActive: Boolean,
+    val dismissedForCurrentSession: Boolean = false
 )
 
 data class OverlayVisibilityDecision(
@@ -34,7 +35,7 @@ object InputScopeTracker {
             )
         }
 
-        if (!snapshot.masterEnabled) {
+        if (!snapshot.masterEnabled || snapshot.dismissedForCurrentSession) {
             return OverlayVisibilityDecision(visible = false, anchorImeTopPx = null, delayHideMs = 0L)
         }
 

@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -19,6 +20,7 @@ import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.audio.PcmAudioRecorder
 import com.voiceflow.app.data.RefinementStyle
+import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.live.TranscriptionEngine
 import com.voiceflow.app.live.TranscriptionEngineFactory
 import com.voiceflow.app.live.TranscriptionEngineListener
@@ -60,10 +62,12 @@ class DictationForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        runningInstance = this
         ensureNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        runningInstance = this
         when (intent?.action) {
             ACTION_START_DICTATION -> {
                 val styleName = intent.getStringExtra(EXTRA_STYLE) ?: RefinementStyle.NONE.name
@@ -245,38 +249,77 @@ class DictationForegroundService : Service() {
         // Clear activeEngine BEFORE awaiting so stale OkHttp callbacks can never flip state back to Listening
         activeEngine = null
         activeConfig = null
-        recorder.stop()
 
         if (overrideStyle != null && overrideStyle != RefinementStyle.NONE) {
             activeStyle = overrideStyle
         }
         val style = activeStyle
-        val hasLiveWords = latestFinal.isNotBlank() || latestInterim.isNotBlank()
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        // latestInterim already contains the full live display (final + current interim); fall back to latestFinal
+        val liveBestText = latestInterim.trim().ifBlank { latestFinal.trim() }
+        val hasLiveWords = liveBestText.isNotBlank()
+        val needsRewrite = style != RefinementStyle.NONE ||
+            (requestConfig.mode == TranscriptionMode.SMART &&
+                !requestConfig.usesNativeSmartMode &&
+                cfg.autoCorrectNonSmartPhrases)
+
+        // FAST PATH: Live streaming dictation with no post-rewrite -> STOP INSTANTLY (0ms delay, no checkmark!)
+        if (engine.supportsLiveInterim && !needsRewrite && hasLiveWords) {
+            DictationBus.updateState(DictationState.Idle)
+            recorder.stop()
+            engine.cancel()
+            app.history.record(
+                text = liveBestText,
+                style = style,
+                wasRewrite = false,
+                originalText = null
+            )
+            DictationBus.emitBoxCommand(
+                LiveBoxCommand.CommitFinalText(
+                    text = liveBestText,
+                    replaceWholeField = false,
+                    wasRewrite = false,
+                    originalBeforeRewrite = null
+                )
+            )
+            stopSelfSafely()
+            return
+        }
+
+        recorder.stop()
+
         val statusLabel = when {
             style != RefinementStyle.NONE -> "Applying ${style.label}..."
             requestConfig.usesNativeSmartMode -> "Finishing..."
             else -> "Transcribing..."
         }
-        DictationBus.updateState(DictationState.Processing(style, statusLabel))
+        if (needsRewrite || !engine.supportsLiveInterim) {
+            DictationBus.updateState(DictationState.Processing(style, statusLabel))
+        } else {
+            // Brief grace wait only when user stopped before any live words arrived
+            DictationBus.updateState(DictationState.Idle)
+        }
 
         serviceScope.launch {
             try {
-                val waitBudgetMs = if (engine.supportsLiveInterim && hasLiveWords) 1200L else 3500L
-                val rawTranscript = engine.finishAndAwaitFinal(timeoutMs = waitBudgetMs)
-                    .trim()
-                    .ifBlank { latestFinal.trim().ifBlank { latestInterim.trim() } }
+                val rawTranscript = if (engine.supportsLiveInterim && hasLiveWords) {
+                    // Already have live words for a tone rewrite -> close WS immediately (0ms wait!)
+                    engine.cancel()
+                    liveBestText
+                } else {
+                    val waitBudgetMs = if (engine.supportsLiveInterim) 350L else 3500L
+                    engine.finishAndAwaitFinal(timeoutMs = waitBudgetMs)
+                        .trim()
+                        .ifBlank { liveBestText }
+                }
 
                 if (rawTranscript.isBlank()) {
                     DictationBus.emitBoxCommand(LiveBoxCommand.RevertBaseline)
-                    DictationBus.showFeedback("No speech detected", isError = false, durationMs = 1400L)
+                    DictationBus.updateState(DictationState.Idle)
                     stopSelfSafely()
                     return@launch
                 }
-
-                val app = VoiceFlowApp.instance
-                val cfg = app.settings.current
-                val needsRewrite = style != RefinementStyle.NONE ||
-                    (!requestConfig.usesNativeSmartMode && cfg.autoCorrectNonSmartPhrases)
 
                 val finalOutput = if (needsRewrite) {
                     val rewriteProvider = cfg.activeRewriteProvider()
@@ -459,6 +502,9 @@ class DictationForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        if (runningInstance === this) {
+            runningInstance = null
+        }
         stopCurrentCaptureOnly()
         if (DictationBus.isSessionActive()) {
             DictationBus.updateState(DictationState.Idle)
@@ -468,6 +514,9 @@ class DictationForegroundService : Service() {
     }
 
     companion object {
+        @Volatile
+        private var runningInstance: DictationForegroundService? = null
+
         private const val CHANNEL_ID = "voiceflow_dictation_channel"
         private const val NOTIFICATION_ID = 4102
 
@@ -506,6 +555,12 @@ class DictationForegroundService : Service() {
         }
 
         fun stopAndInsert(context: Context, overrideStyle: RefinementStyle? = null) {
+            // Fast in-process Main-thread dispatch (0ms AMS binder lag)
+            val instance = runningInstance
+            if (instance != null && Looper.myLooper() == Looper.getMainLooper()) {
+                instance.stopAndInsert(overrideStyle)
+                return
+            }
             val intent = Intent(context, DictationForegroundService::class.java).apply {
                 action = ACTION_STOP_AND_INSERT
                 if (overrideStyle != null) {
@@ -517,6 +572,11 @@ class DictationForegroundService : Service() {
 
         fun cancel(context: Context) {
             if (!DictationBus.isSessionActive()) return
+            val instance = runningInstance
+            if (instance != null && Looper.myLooper() == Looper.getMainLooper()) {
+                instance.cancelDictation()
+                return
+            }
             val intent = Intent(context, DictationForegroundService::class.java).apply {
                 action = ACTION_CANCEL
             }

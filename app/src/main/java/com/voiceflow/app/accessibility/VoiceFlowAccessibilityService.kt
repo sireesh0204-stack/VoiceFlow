@@ -58,6 +58,11 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     private var textInjector: TextInjector? = null
 
     private var lastEditableNode: AccessibilityNodeInfo? = null
+    private var lastForegroundAppPackage: String? = null
+    private var dismissedForCurrentSession: Boolean = false
+    private var dismissedPackageName: String? = null
+    private var dismissedWindowId: Int = -1
+    private var dismissedFieldKey: String? = null
     private var activeBaseline: LiveBoxBaseline? = null
     private var lastUndoSnapshot: RewriteUndoSnapshot? = null
     private var lastLiveWriteMs: Long = 0L
@@ -90,7 +95,13 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 DictationBus.emitBoxCommand(LiveBoxCommand.UndoLastRewrite)
             },
             onKillFloatingButton = {
-                app.settings.setMasterEnabled(false)
+                // Dismiss ONLY for the current typing session (never permanently turn off masterEnabled!).
+                // The pill automatically returns when switching apps, opening a new text field, or reopening the keyboard.
+                dismissedForCurrentSession = true
+                dismissedPackageName = lastForegroundAppPackage
+                dismissedWindowId = lastEditableNode?.windowId ?: -1
+                dismissedFieldKey = nodeFieldKey(lastEditableNode)
+                cancelPendingHide()
             },
             hasExistingFieldText = {
                 currentFocusedFieldText().isNotBlank()
@@ -116,7 +127,10 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         }
 
         scope.launch {
-            app.settings.config.collect {
+            app.settings.config.collect { cfg ->
+                if (cfg.masterEnabled) {
+                    clearSessionDismiss()
+                }
                 evaluateTypingScope()
             }
         }
@@ -140,7 +154,19 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             val src = event.source
             if (src != null) {
                 findEditableWithin(src)?.let { editable ->
+                    val newKey = nodeFieldKey(editable)
+                    val newPkg = editable.packageName?.toString()
+                    if (dismissedForCurrentSession &&
+                        (newPkg != dismissedPackageName ||
+                            editable.windowId != dismissedWindowId ||
+                            (newKey != null && newKey != dismissedFieldKey))
+                    ) {
+                        clearSessionDismiss()
+                    }
                     lastEditableNode = editable
+                    if (!newPkg.isNullOrBlank() && newPkg != packageName) {
+                        lastForegroundAppPackage = newPkg
+                    }
                 }
             }
             if (!sessionBusy) {
@@ -150,8 +176,23 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         }
 
         when (type) {
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                val eventPkg = event.packageName?.toString()
+                if (!eventPkg.isNullOrBlank() &&
+                    eventPkg != packageName &&
+                    !isSystemOrImePackage(eventPkg) &&
+                    eventPkg != lastForegroundAppPackage
+                ) {
+                    // User switched to another app: drop stale node from the previous app and restore pill!
+                    lastForegroundAppPackage = eventPkg
+                    lastEditableNode = null
+                    clearSessionDismiss()
+                }
+                if (!sessionBusy) {
+                    scheduleTypingScopeEvaluation(delayMs = 45L)
+                }
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
                 if (!sessionBusy) {
                     scheduleTypingScopeEvaluation(delayMs = 45L)
                 }
@@ -181,6 +222,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         serviceScope?.cancel()
         serviceScope = null
         lastEditableNode = null
+        lastForegroundAppPackage = null
+        clearSessionDismiss()
         activeBaseline = null
         lastUndoSnapshot = null
         DictationBus.clearUndoWindow()
@@ -282,15 +325,32 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     null
                 }
 
-                val outcome = injector.commitFinal(
-                    targetNode = target,
-                    baselineText = if (cmd.replaceWholeField) null else baseline?.text,
-                    baselineSelStart = baseline?.selStart ?: -1,
-                    baselineSelEnd = baseline?.selEnd ?: -1,
-                    text = cmd.text,
-                    replaceWholeField = cmd.replaceWholeField
-                )
-                Log.d(TAG, "CommitFinalText outcome=$outcome len=${cmd.text.length}")
+                // Skip redundant ACTION_SET_TEXT if live streaming already wrote the exact final text
+                val alreadyInBox = baseline != null &&
+                    baseline.directStreamingWorks &&
+                    !cmd.replaceWholeField &&
+                    target != null &&
+                    TextSpliceHelper.splice(
+                        existingText = baseline.text,
+                        selectionStart = baseline.selStart,
+                        selectionEnd = baseline.selEnd,
+                        insertion = cmd.text,
+                        replaceWholeField = false
+                    ).newText == baseline.lastWrittenText
+
+                val outcome = if (alreadyInBox) {
+                    InjectionOutcome.DIRECT_SET_TEXT
+                } else {
+                    injector.commitFinal(
+                        targetNode = target,
+                        baselineText = if (cmd.replaceWholeField) null else baseline?.text,
+                        baselineSelStart = baseline?.selStart ?: -1,
+                        baselineSelEnd = baseline?.selEnd ?: -1,
+                        text = cmd.text,
+                        replaceWholeField = cmd.replaceWholeField
+                    )
+                }
+                Log.d(TAG, "CommitFinalText outcome=$outcome alreadyInBox=$alreadyInBox len=${cmd.text.length}")
 
                 val armedUndo = restoreCandidate != null &&
                     restoreCandidate.first.isNotBlank() &&
@@ -313,15 +373,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     DictationBus.clearUndoWindow()
                 }
 
-                when (outcome) {
-                    InjectionOutcome.DIRECT_SET_TEXT,
-                    InjectionOutcome.CLIPBOARD_PASTE -> {
-                        DictationBus.showFeedback("Done", isError = false, durationMs = 1100L)
-                    }
-                    InjectionOutcome.COPIED_ONLY_FALLBACK -> {
-                        DictationBus.showFeedback("Copied to clipboard", isError = false, durationMs = 1800L)
-                    }
-                }
+                // Return straight to calm Idle with ZERO green checkmark flash
+                DictationBus.updateState(DictationState.Idle)
             }
 
             is LiveBoxCommand.RevertBaseline -> {
@@ -345,10 +398,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 val target = resolvePinnedNode(snap.pinnedNode, snap.pinnedWindowId, snap.pinnedViewId)
                 if (target != null && !injector.isPasswordField(target)) {
                     val directOk = injector.setTextDirect(target, snap.restoreText, snap.restoreCursorPos)
-                    if (directOk) {
-                        DictationBus.showFeedback("Undone", isError = false, durationMs = 1100L)
-                    } else {
-                        val fallbackOutcome = injector.commitFinal(
+                    if (!directOk) {
+                        injector.commitFinal(
                             targetNode = target,
                             baselineText = null,
                             baselineSelStart = -1,
@@ -356,12 +407,6 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                             text = snap.restoreText,
                             replaceWholeField = true
                         )
-                        val msg = if (fallbackOutcome == InjectionOutcome.COPIED_ONLY_FALLBACK) {
-                            "Original copied"
-                        } else {
-                            "Undone"
-                        }
-                        DictationBus.showFeedback(msg, isError = false, durationMs = 1200L)
                     }
                 } else {
                     injector.commitFinal(
@@ -372,8 +417,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                         text = snap.restoreText,
                         replaceWholeField = true
                     )
-                    DictationBus.showFeedback("Original copied", isError = false, durationMs = 1400L)
                 }
+                DictationBus.updateState(DictationState.Idle)
             }
         }
     }
@@ -423,21 +468,39 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     }
 
     private fun resolveEditableTargetNode(): AccessibilityNodeInfo? {
-        // 1. Live focused editable node across application windows (never overlay windows!)
-        findFocusedEditableNode()?.let { editable ->
+        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+        val topAppWindow = selectForegroundAppWindow(activeWindows)
+        val topAppWindowId = topAppWindow?.id ?: -1
+        val topAppPkg = topAppWindow?.root?.packageName?.toString()
+            ?: rootInActiveWindow?.packageName?.toString()
+
+        // 1. Live focused editable node in the CURRENT foreground app window first (never a background app!)
+        findFocusedInputNodes(activeWindows).second?.let { editable ->
             lastEditableNode = editable
             return editable
         }
-        // 2. Cached node if still attached and editable
+
+        // 2. Cached node ONLY if refresh() actually succeeds AND it still belongs to the active foreground window/app
         val cached = lastEditableNode
         if (cached != null) {
-            cached.refresh()
-            if (textInjector?.isEditableTextTarget(cached) == true) {
+            val stillValid = runCatching { cached.refresh() }.getOrDefault(false)
+            val cachedPkg = cached.packageName?.toString()
+            val matchesForegroundWindow = (topAppWindowId < 0 || cached.windowId == topAppWindowId) &&
+                (topAppPkg == null || cachedPkg == topAppPkg)
+            if (stillValid &&
+                (cached.isVisibleToUser || cached.isFocused) &&
+                matchesForegroundWindow &&
+                textInjector?.isEditableTextTarget(cached) == true
+            ) {
                 return cached
+            } else {
+                // Drop stale node from a previous app immediately so App 2 gets discovered cleanly
+                lastEditableNode = null
             }
         }
-        // 3. Last resort: find any focused/visible editable node in the top application window
-        findFirstEditableInTopAppWindow()?.let { editable ->
+
+        // 3. Fallback: scan the active foreground application window (up to depth 18 for WebView/Compose/chat apps)
+        findFirstEditableInTopAppWindow(activeWindows)?.let { editable ->
             lastEditableNode = editable
             return editable
         }
@@ -492,14 +555,39 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Single IPC pass over application windows to fetch both raw focus & editable focus
+        val topAppWindow = selectForegroundAppWindow(activeWindows)
+        val topAppPkg = topAppWindow?.root?.packageName?.toString()
+            ?: rootInActiveWindow?.packageName?.toString()
+        if (!topAppPkg.isNullOrBlank() &&
+            topAppPkg != packageName &&
+            !isSystemOrImePackage(topAppPkg) &&
+            topAppPkg != lastForegroundAppPackage
+        ) {
+            lastForegroundAppPackage = topAppPkg
+            lastEditableNode = null
+            clearSessionDismiss()
+        }
+
+        // Single IPC pass over application windows (foreground window strictly prioritized)
         val (focusedRaw, focusedEditable) = findFocusedInputNodes(activeWindows)
         val isPassword = textInjector?.isPasswordField(focusedRaw) == true ||
             textInjector?.isPasswordField(focusedEditable) == true
         val editableFocused = focusedEditable != null && !isPassword
         if (editableFocused) {
+            val focusedKey = nodeFieldKey(focusedEditable)
+            if (dismissedForCurrentSession &&
+                (focusedEditable?.windowId != dismissedWindowId ||
+                    (focusedKey != null && focusedKey != dismissedFieldKey))
+            ) {
+                clearSessionDismiss()
+            }
             lastEditableNode = focusedEditable
         }
+        // Automatically clear session-dismiss as soon as the keyboard closes & no editable field is focused
+        if (dismissedForCurrentSession && !imeVisible && !editableFocused) {
+            clearSessionDismiss()
+        }
+
         val isSuppressedField = isSuppressedVoiceFlowField(focusedEditable ?: focusedRaw)
         val isActive = DictationBus.isSessionActive() || (overlayManager?.isOrbitOpen == true)
 
@@ -511,7 +599,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 editableFocused = editableFocused,
                 isPasswordFocused = isPassword,
                 isSuppressedField = isSuppressedField,
-                isDictationOrOrbitActive = isActive
+                isDictationOrOrbitActive = isActive,
+                dismissedForCurrentSession = dismissedForCurrentSession
             )
         )
 
@@ -528,27 +617,85 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun clearSessionDismiss() {
+        dismissedForCurrentSession = false
+        dismissedPackageName = null
+        dismissedWindowId = -1
+        dismissedFieldKey = null
+    }
+
+    private fun nodeFieldKey(node: AccessibilityNodeInfo?): String? {
+        if (node == null) return null
+        val pkg = node.packageName?.toString().orEmpty()
+        val viewId = node.viewIdResourceName.orEmpty()
+        if (viewId.isNotEmpty()) return "$pkg/$viewId"
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return "$pkg/${node.className}/${r.left},${r.top},${r.right},${r.bottom}"
+    }
+
+    private fun isSystemOrImePackage(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower == "com.android.systemui" ||
+            lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("gboard") ||
+            lower.contains("swiftkey")
+    }
+
+    private fun selectForegroundAppWindow(
+        activeWindows: List<AccessibilityWindowInfo>
+    ): AccessibilityWindowInfo? {
+        return activeWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedWith(
+                compareByDescending<AccessibilityWindowInfo> { it.isFocused }
+                    .thenByDescending { it.isActive }
+                    .thenByDescending { it.layer }
+            )
+            .firstOrNull()
+    }
+
     private fun findFocusedInputNodes(
         activeWindows: List<AccessibilityWindowInfo>
     ): Pair<AccessibilityNodeInfo?, AccessibilityNodeInfo?> {
-        val appWindows = activeWindows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedByDescending { if (it.isFocused || it.isActive) 1 else 0 }
-
+        // Strictly prioritize the topmost foreground application window (isFocused -> isActive -> layer)
+        // so switching from App 1 to App 2 never picks a lingering background window from App 1!
+        val topApp = selectForegroundAppWindow(activeWindows)
         var rawFocused: AccessibilityNodeInfo? = null
-        for (w in appWindows) {
-            val focused = w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: continue
-            if (rawFocused == null) rawFocused = focused
-            findEditableWithin(focused)?.let { return rawFocused to it }
+
+        val topRoot = topApp?.root
+        if (topRoot != null) {
+            val focused = topRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null) {
+                rawFocused = focused
+                findEditableWithin(focused)?.let { return rawFocused to it }
+            }
         }
 
-        val rootFallback = rootInActiveWindow
-        if (rootFallback != null) {
-            val focused = rootFallback.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val activeRoot = rootInActiveWindow
+        if (activeRoot != null && activeRoot.windowId != topApp?.id) {
+            val focused = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (focused != null) {
                 if (rawFocused == null) rawFocused = focused
                 findEditableWithin(focused)?.let { return rawFocused to it }
             }
+        } else if (activeRoot != null && rawFocused == null) {
+            val focused = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null) {
+                rawFocused = focused
+                findEditableWithin(focused)?.let { return rawFocused to it }
+            }
+        }
+
+        // Only check remaining visible application windows (e.g., split-screen) if foreground had no FOCUS_INPUT
+        val otherWindows = activeWindows
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id != topApp?.id }
+            .sortedByDescending { it.layer }
+        for (w in otherWindows) {
+            val focused = w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: continue
+            if (rawFocused == null) rawFocused = focused
+            findEditableWithin(focused)?.let { return rawFocused to it }
         }
         return rawFocused to null
     }
@@ -558,14 +705,16 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         return findFocusedInputNodes(activeWindows).second
     }
 
-    private fun findFirstEditableInTopAppWindow(): AccessibilityNodeInfo? {
-        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
-        val topApp = activeWindows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedByDescending { if (it.isFocused || it.isActive) 1 else 0 }
-            .firstOrNull() ?: return null
-        val root = topApp.root ?: return null
-        return findEditableWithin(root, requireFocused = true) ?: findEditableWithin(root, requireFocused = false)
+    private fun findFirstEditableInTopAppWindow(
+        activeWindows: List<AccessibilityWindowInfo> = runCatching { windows }.getOrNull().orEmpty()
+    ): AccessibilityNodeInfo? {
+        val topRoot = selectForegroundAppWindow(activeWindows)?.root ?: rootInActiveWindow ?: return null
+        return findEditableWithin(topRoot, requireFocused = true)
+            ?: findEditableWithin(topRoot, requireFocused = false)
+            ?: rootInActiveWindow?.takeIf { it.windowId != topRoot.windowId }?.let { fallback ->
+                findEditableWithin(fallback, requireFocused = true)
+                    ?: findEditableWithin(fallback, requireFocused = false)
+            }
     }
 
     private fun findEditableWithin(
@@ -573,9 +722,12 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         requireFocused: Boolean = false,
         depth: Int = 0
     ): AccessibilityNodeInfo? {
-        if (depth > 8) return null
+        if (depth > 18) return null
         val injector = textInjector ?: return null
-        if (injector.isEditableTextTarget(node) && (!requireFocused || node.isFocused)) {
+        if ((node.isVisibleToUser || node.isFocused) &&
+            injector.isEditableTextTarget(node) &&
+            (!requireFocused || node.isFocused)
+        ) {
             return node
         }
         for (i in 0 until node.childCount) {

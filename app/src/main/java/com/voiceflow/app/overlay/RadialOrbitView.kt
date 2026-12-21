@@ -93,13 +93,12 @@ class RadialOrbitView(context: Context) : View(context) {
 
     // Real-time 120Hz springs
     private val orbScaleSpring = SpringValue.snappy(1f)
-    private val listenIntensitySpring = SpringValue(initial = 0f, stiffness = 120f, dampingRatio = 0.92f)
+    private val listenIntensitySpring = SpringValue(initial = 0f, stiffness = 260f, dampingRatio = 0.92f)
     // Slow, silky voice glow envelope so speech gently brightens the aura without jitter
     private val voiceGlowSpring = SpringValue(initial = 0f, stiffness = 65f, dampingRatio = 0.94f)
     private val idleOpacitySpring = SpringValue(initial = 1f, stiffness = 130f, dampingRatio = 0.94f)
     private val holdChargeSpring = SpringValue.silky(0f)
     private val tooltipSpring = SpringValue.snappy(0f)
-    private val checkDrawSpring = SpringValue.silky(0f)
 
     private val satBloomSprings = Array(5) { SpringValue.snappy(0f) }
     private val satScaleSprings = Array(5) { SpringValue.magnetic(1f) }
@@ -425,15 +424,12 @@ class RadialOrbitView(context: Context) : View(context) {
             is DictationState.Feedback -> {
                 notifyInteraction(rearmIdleDim = false)
                 voiceGlowSpring.target = 0f
-                if (prev !is DictationState.Feedback) {
-                    checkDrawSpring.snapTo(0f)
-                    checkDrawSpring.target = 1f
+                if (state.isError && prev !is DictationState.Feedback) {
                     orbScaleSpring.impulse(2.2f)
                 }
             }
             DictationState.Idle -> {
-                voiceGlowSpring.target = 0f
-                checkDrawSpring.snapTo(0f)
+                voiceGlowSpring.snapTo(0f)
                 scheduleIdleDimIfIdle()
             }
         }
@@ -480,8 +476,7 @@ class RadialOrbitView(context: Context) : View(context) {
             !listenIntensitySpring.isSettled ||
             !voiceGlowSpring.isSettled ||
             !idleOpacitySpring.isSettled ||
-            !holdChargeSpring.isSettled ||
-            !checkDrawSpring.isSettled
+            !holdChargeSpring.isSettled
     }
 
     private fun stepPhysics(nowMs: Long, dt: Float) {
@@ -492,7 +487,6 @@ class RadialOrbitView(context: Context) : View(context) {
         listenIntensitySpring.step(dt)
         voiceGlowSpring.step(dt)
         idleOpacitySpring.step(dt)
-        checkDrawSpring.step(dt)
 
         val isActive = dictationState is DictationState.Connecting ||
             dictationState is DictationState.Listening ||
@@ -736,14 +730,11 @@ class RadialOrbitView(context: Context) : View(context) {
         }
 
         // 3. 3D Pill Body with untouched Gemini Live Blue gradient fill (still when idle, slow silky glide when active)
+        // Only show red tint on actual errors — never flash a green checkmark at the end!
         val bodyShader = cachedOrbBodyShader!!
-        if (state is DictationState.Feedback) {
+        if (state is DictationState.Feedback && state.isError) {
             micFillPaint.shader = null
-            micFillPaint.color = when {
-                state.isError -> Color.parseColor("#DC2626")
-                state.message.contains("Undo", ignoreCase = true) -> Color.parseColor("#4F46E5")
-                else -> Color.parseColor("#10B981")
-            }
+            micFillPaint.color = Color.parseColor("#DC2626")
         } else {
             if (activeAmt > 0.02f) {
                 val slowDrift = (breathWave - 0.5f) * halfW * 0.55f * activeAmt
@@ -788,30 +779,11 @@ class RadialOrbitView(context: Context) : View(context) {
             chargeArcPaint.alpha = 255
         }
 
-        // 5. Center Emblem: calm, steady (ZERO wobble!), scaling smoothly with the 4s/4s breath
-        if (state is DictationState.Feedback) {
-            if (!state.isError) {
-                val p = checkDrawSpring.value.coerceIn(0f, 1f)
-                feedbackGlyphPaint.color = Color.WHITE
-                val x1 = cx - dp(6.4f)
-                val y1 = cy + dp(0.4f)
-                val x2 = cx - dp(1.6f)
-                val y2 = cy + dp(5.4f)
-                val x3 = cx + dp(7.2f)
-                val y3 = cy - dp(5.0f)
-                val seg1 = (p / 0.45f).coerceIn(0f, 1f)
-                if (seg1 > 0f) {
-                    canvas.drawLine(x1, y1, x1 + (x2 - x1) * seg1, y1 + (y2 - y1) * seg1, feedbackGlyphPaint)
-                }
-                val seg2 = ((p - 0.45f) / 0.55f).coerceIn(0f, 1f)
-                if (seg2 > 0f) {
-                    canvas.drawLine(x2, y2, x2 + (x3 - x2) * seg2, y2 + (y3 - y2) * seg2, feedbackGlyphPaint)
-                }
-            } else {
-                feedbackGlyphPaint.color = Color.WHITE
-                canvas.drawLine(cx, cy - dp(5.4f), cx, cy + dp(1.8f), feedbackGlyphPaint)
-                canvas.drawPoint(cx, cy + dp(5.6f), feedbackGlyphPaint)
-            }
+        // 5. Center Emblem: calm, steady (ZERO wobble, ZERO end checkmark — only "!" on error)
+        if (state is DictationState.Feedback && state.isError) {
+            feedbackGlyphPaint.color = Color.WHITE
+            canvas.drawLine(cx, cy - dp(5.4f), cx, cy + dp(1.8f), feedbackGlyphPaint)
+            canvas.drawPoint(cx, cy + dp(5.6f), feedbackGlyphPaint)
         } else {
             canvas.save()
             canvas.translate(cx, cy)

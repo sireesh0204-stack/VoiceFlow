@@ -224,12 +224,12 @@ data class ApiProviderProfile(
                     supportedMethods = listOf("bidiGenerateContent")
                 ),
                 DiscoveredModel(
-                    id = "gemini-4-live",
-                    displayName = "Gemini 4 Live",
+                    id = "gemini-transcribe-1",
+                    displayName = "Gemini Transcribe 1",
                     isVoiceCapable = true,
                     isRewriteCapable = false,
-                    voiceTransport = VoiceTransport.GEMINI_LIVE_WS,
-                    supportedMethods = listOf("bidiGenerateContent")
+                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
+                    supportedMethods = listOf("generateContent")
                 )
             ),
             rewriteModels = listOf(
@@ -243,31 +243,7 @@ data class ApiProviderProfile(
                 ),
                 DiscoveredModel(
                     id = "gemini-4-hydrogen",
-                    displayName = "Gemini 4 Hydrogen (Low Thinking)",
-                    isVoiceCapable = false,
-                    isRewriteCapable = true,
-                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
-                    supportedMethods = listOf("generateContent")
-                ),
-                DiscoveredModel(
-                    id = "gemini-4-argon",
-                    displayName = "Gemini 4 Argon (Efficient Reasoning)",
-                    isVoiceCapable = false,
-                    isRewriteCapable = true,
-                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
-                    supportedMethods = listOf("generateContent")
-                ),
-                DiscoveredModel(
-                    id = "gemini-4-neon",
-                    displayName = "Gemini 4 Neon",
-                    isVoiceCapable = false,
-                    isRewriteCapable = true,
-                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
-                    supportedMethods = listOf("generateContent")
-                ),
-                DiscoveredModel(
-                    id = "gemini-4-carbon",
-                    displayName = "Gemini 4 Carbon",
+                    displayName = "Gemini 4 Hydrogen (Fast · Low Thinking)",
                     isVoiceCapable = false,
                     isRewriteCapable = true,
                     voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
@@ -300,30 +276,6 @@ data class ApiProviderProfile(
                 DiscoveredModel(
                     id = "gemini-3.1-flash-lite",
                     displayName = "Gemini 3.1 Flash-Lite",
-                    isVoiceCapable = false,
-                    isRewriteCapable = true,
-                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
-                    supportedMethods = listOf("generateContent")
-                ),
-                DiscoveredModel(
-                    id = "gemini-3.1-pro-preview",
-                    displayName = "Gemini 3.1 Pro Preview",
-                    isVoiceCapable = false,
-                    isRewriteCapable = true,
-                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
-                    supportedMethods = listOf("generateContent")
-                ),
-                DiscoveredModel(
-                    id = "gemini-3-flash-preview",
-                    displayName = "Gemini 3 Flash Preview",
-                    isVoiceCapable = false,
-                    isRewriteCapable = true,
-                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
-                    supportedMethods = listOf("generateContent")
-                ),
-                DiscoveredModel(
-                    id = "gemini-2.5-flash-lite",
-                    displayName = "Gemini 2.5 Flash-Lite (Legacy)",
                     isVoiceCapable = false,
                     isRewriteCapable = true,
                     voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,

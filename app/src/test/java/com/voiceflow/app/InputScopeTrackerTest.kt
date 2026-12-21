@@ -86,4 +86,22 @@ class InputScopeTrackerTest {
         )
         assertTrue(closedWhileListening.visible)
     }
+
+    @Test
+    fun `hides immediately when dismissed to X for current session while master stays enabled`() {
+        val dismissed = InputScopeTracker.evaluate(
+            InputScopeSnapshot(
+                masterEnabled = true,
+                imeVisible = true,
+                imeTopPx = 1400,
+                editableFocused = true,
+                isPasswordFocused = false,
+                isSuppressedField = false,
+                isDictationOrOrbitActive = false,
+                dismissedForCurrentSession = true
+            )
+        )
+        assertFalse(dismissed.visible)
+        assertEquals(0L, dismissed.delayHideMs)
+    }
 }

@@ -48,15 +48,15 @@ class ModelDiscoveryClassifierTest {
         assertEquals("page-2", nextToken)
 
         val result = ModelClassifier.buildDiscoveryResult(parsed)
-        assertEquals(2, result.voiceModels.size)
+        // Voice list must strictly contain transcribe models only (excludes general gemini-4-live)
+        assertEquals(1, result.voiceModels.size)
         assertEquals("gemini-transcribe-live-1", result.voiceModels[0].id)
         assertEquals(VoiceTransport.GEMINI_LIVE_WS, result.voiceModels[0].voiceTransport)
-        assertEquals("gemini-4-live", result.voiceModels[1].id)
 
         assertEquals(1, result.rewriteModels.size)
         assertEquals("gemini-2.5-flash", result.rewriteModels[0].id)
 
-        assertTrue(result.voiceModels.none { it.id.contains("embedding") || it.id.contains("imagen") })
+        assertTrue(result.voiceModels.none { it.id == "gemini-4-live" || it.id.contains("embedding") || it.id.contains("imagen") })
     }
 
     @Test
@@ -96,7 +96,7 @@ class ModelDiscoveryClassifierTest {
     }
 
     @Test
-    fun `ranks gemini-helium first for rewrite and enables LOW thinking level`() {
+    fun `ranks gemini-helium first, restricts rewrite to flash-hydrogen-helium, and supports keyword search`() {
         val sample = """
             {
               "models": [
@@ -111,26 +111,76 @@ class ModelDiscoveryClassifierTest {
                   "supportedGenerationMethods": ["generateContent"]
                 },
                 {
+                  "name": "models/gemini-3.8-flash",
+                  "displayName": "Gemini 3.8 Flash",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
                   "name": "models/gemini-4-neon",
                   "displayName": "Gemini 4 Neon",
                   "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-4-carbon",
+                  "displayName": "Gemini 4 Carbon",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-transcribe-live-1",
+                  "displayName": "Gemini Transcribe Live 1",
+                  "supportedGenerationMethods": ["bidiGenerateContent"]
+                },
+                {
+                  "name": "models/gemini-4-live",
+                  "displayName": "Gemini 4 Live",
+                  "supportedGenerationMethods": ["bidiGenerateContent"]
                 }
               ]
             }
         """.trimIndent()
         val (parsed, _) = ModelClassifier.parseGeminiModelsJson(sample)
         val result = ModelClassifier.buildDiscoveryResult(parsed)
-        assertEquals("gemini-helium", result.rewriteModels.first().id)
+
+        // Voice: transcribe models only
+        assertEquals(listOf("gemini-transcribe-live-1"), result.voiceModels.map { it.id })
+
+        // Rewrite: fast flash / hydrogen / helium models only (excludes carbon & neon)
+        assertEquals(
+            listOf("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"),
+            result.rewriteModels.map { it.id }
+        )
         assertEquals("gemini-helium", com.voiceflow.app.data.VoiceFlowConfig().activeRewriteModelId)
         assertTrue(com.voiceflow.app.provider.PhraseRewriteService.supportsThinkingLevel("gemini-helium"))
 
-        // Verify dropdown helper always pins default model on top with zero duplicates
-        val ordered = com.voiceflow.app.ui.ModelDropdownHelper.buildOrderedModels(
-            primaryModels = result.rewriteModels.reversed(),
-            allModels = result.allModels,
+        // Verify dropdown helper filters strictly, pins default on top, and filters by keyword
+        val profile = com.voiceflow.app.data.ApiProviderProfile(
+            id = "google_ai_studio",
+            name = "Google AI Studio",
+            type = com.voiceflow.app.data.ApiProviderType.GEMINI,
+            baseUrl = "https://generativelanguage.googleapis.com",
+            voiceModels = result.voiceModels,
+            rewriteModels = result.rewriteModels.reversed(),
+            allModels = result.allModels
+        )
+        val voiceDropdown = com.voiceflow.app.ui.ModelDropdownHelper.buildVoiceTranscribeModels(
+            provider = profile,
+            defaultModelId = "gemini-transcribe-live-1"
+        )
+        assertEquals(listOf("gemini-transcribe-live-1"), voiceDropdown.map { it.id })
+
+        val rewriteDropdown = com.voiceflow.app.ui.ModelDropdownHelper.buildFastRewriteModels(
+            provider = profile,
             defaultModelId = "gemini-helium"
         )
-        assertEquals("gemini-helium", ordered.first().id)
-        assertEquals(ordered.size, ordered.map { it.id }.distinct().size)
+        assertEquals("gemini-helium", rewriteDropdown.first().id)
+        assertEquals(3, rewriteDropdown.size)
+        assertTrue(rewriteDropdown.none { it.id.contains("carbon") || it.id.contains("neon") })
+
+        // Keyword search
+        val heliumSearch = com.voiceflow.app.ui.ModelDropdownHelper.filterByKeyword(rewriteDropdown, "heli")
+        assertEquals(listOf("gemini-helium"), heliumSearch.map { it.id })
+
+        val flashSearch = com.voiceflow.app.ui.ModelDropdownHelper.filterByKeyword(rewriteDropdown, "flash")
+        assertEquals(listOf("gemini-3.8-flash"), flashSearch.map { it.id })
     }
 }
