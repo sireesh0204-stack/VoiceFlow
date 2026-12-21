@@ -3,7 +3,6 @@ package com.voiceflow.app.ui
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -21,7 +20,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -238,67 +237,68 @@ fun VoiceFlowTheme(content: @Composable () -> Unit) {
 }
 
 /**
- * Multi-point neutral cool-silver ambient light mesh behind Prismatic Smoked Graphite glass
- * so translucent surfaces visibly refract depth with zero idle animation burn.
+ * Multi-point neutral cool-silver ambient light mesh behind Prismatic Smoked Graphite glass.
+ * Uses drawWithCache so all 4 radial GPU shaders are allocated ONCE per screen size (0 allocs/frame).
  */
 @Composable
 fun LiquidAmbientBackdrop(
     enabled: Boolean,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        drawRect(VoiceFlowTokens.CanvasBase)
-        val scale = if (enabled) 1f else 0.52f
-        val maxDim = size.maxDimension
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFE2E8F0).copy(alpha = 0.11f * scale), Color.Transparent),
-                center = Offset(size.width * 0.18f, size.height * 0.14f),
-                radius = maxDim * 0.44f
-            ),
-            center = Offset(size.width * 0.18f, size.height * 0.14f),
-            radius = maxDim * 0.44f
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF94A3B8).copy(alpha = 0.09f * scale), Color.Transparent),
-                center = Offset(size.width * 0.86f, size.height * 0.32f),
-                radius = maxDim * 0.46f
-            ),
-            center = Offset(size.width * 0.86f, size.height * 0.32f),
-            radius = maxDim * 0.46f
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFCBD5E1).copy(alpha = 0.07f * scale), Color.Transparent),
-                center = Offset(size.width * 0.30f, size.height * 0.78f),
-                radius = maxDim * 0.48f
-            ),
-            center = Offset(size.width * 0.30f, size.height * 0.78f),
-            radius = maxDim * 0.48f
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFE2E8F0).copy(alpha = 0.06f * scale), Color.Transparent),
-                center = Offset(size.width * 0.75f, size.height * 0.88f),
-                radius = maxDim * 0.40f
-            ),
-            center = Offset(size.width * 0.75f, size.height * 0.88f),
-            radius = maxDim * 0.40f
-        )
-    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val scale = if (enabled) 1f else 0.52f
+                val maxDim = size.maxDimension
+                val c1 = Offset(size.width * 0.18f, size.height * 0.14f)
+                val r1 = maxDim * 0.44f
+                val b1 = Brush.radialGradient(
+                    colors = listOf(Color(0xFFE2E8F0).copy(alpha = 0.11f * scale), Color.Transparent),
+                    center = c1,
+                    radius = r1
+                )
+                val c2 = Offset(size.width * 0.86f, size.height * 0.32f)
+                val r2 = maxDim * 0.46f
+                val b2 = Brush.radialGradient(
+                    colors = listOf(Color(0xFF94A3B8).copy(alpha = 0.09f * scale), Color.Transparent),
+                    center = c2,
+                    radius = r2
+                )
+                val c3 = Offset(size.width * 0.30f, size.height * 0.78f)
+                val r3 = maxDim * 0.48f
+                val b3 = Brush.radialGradient(
+                    colors = listOf(Color(0xFFCBD5E1).copy(alpha = 0.07f * scale), Color.Transparent),
+                    center = c3,
+                    radius = r3
+                )
+                val c4 = Offset(size.width * 0.75f, size.height * 0.88f)
+                val r4 = maxDim * 0.40f
+                val b4 = Brush.radialGradient(
+                    colors = listOf(Color(0xFFE2E8F0).copy(alpha = 0.06f * scale), Color.Transparent),
+                    center = c4,
+                    radius = r4
+                )
+                onDrawBehind {
+                    drawRect(VoiceFlowTokens.CanvasBase)
+                    drawCircle(brush = b1, center = c1, radius = r1)
+                    drawCircle(brush = b2, center = c2, radius = r2)
+                    drawCircle(brush = b3, center = c3, radius = r3)
+                    drawCircle(brush = b4, center = c4, radius = r4)
+                }
+            }
+    )
 }
 
 /**
- * Primary Liquid Glass smoked container with directional top specular highlight sheen.
+ * Primary Liquid Glass smoked container with GPU-cached top-edge specular sheen (0 allocs/scroll frame).
  */
 @Composable
 fun SmokedGlassSurface(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = VoiceFlowTokens.RadiusXl,
     contentPadding: Dp = 16.dp,
-    animateSize: Boolean = true,
+    animateSize: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -308,18 +308,21 @@ fun SmokedGlassSurface(
             .clip(shape)
             .background(VoiceFlowTokens.SmokedGlassFillBrush)
             .border(1.dp, VoiceFlowTokens.SmokedGlassRimBrush, shape)
-            .drawWithContent {
-                drawContent()
-                // Crisp subtle top-edge Liquid Glass specular highlight
+            .drawWithCache {
                 val radiusPx = cornerRadius.toPx()
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        0f to VoiceFlowTokens.SilverAccent.copy(alpha = 0.11f),
-                        0.12f to Color.Transparent
-                    ),
-                    size = Size(size.width, size.height),
-                    cornerRadius = CornerRadius(radiusPx, radiusPx)
+                val cr = CornerRadius(radiusPx, radiusPx)
+                val sheenBrush = Brush.verticalGradient(
+                    0f to VoiceFlowTokens.SilverAccent.copy(alpha = 0.11f),
+                    0.12f to Color.Transparent
                 )
+                onDrawWithContent {
+                    drawContent()
+                    drawRoundRect(
+                        brush = sheenBrush,
+                        size = Size(size.width, size.height),
+                        cornerRadius = cr
+                    )
+                }
             }
             .then(
                 if (animateSize) {

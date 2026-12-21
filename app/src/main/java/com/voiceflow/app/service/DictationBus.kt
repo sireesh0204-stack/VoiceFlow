@@ -79,6 +79,13 @@ object DictationBus {
     @Volatile
     var lastLiveDirectSucceeded: Boolean = false
 
+    /**
+     * Lock-free live mic amplitude (0f..1f) read directly by RadialOrbitView's 120Hz
+     * Choreographer loop so audio chunks never spam StateFlow allocations on the UI thread.
+     */
+    @Volatile
+    var liveAmplitude: Float = 0f
+
     @Volatile
     var undoAvailableUntilUptimeMs: Long = 0L
 
@@ -101,6 +108,9 @@ object DictationBus {
     fun updateState(newState: DictationState) {
         if (newState !is DictationState.Feedback) {
             cancelPendingFeedbackClear()
+        }
+        if (newState !is DictationState.Listening) {
+            liveAmplitude = 0f
         }
         _state.value = newState
     }

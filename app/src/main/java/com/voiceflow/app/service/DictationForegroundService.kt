@@ -202,10 +202,8 @@ class DictationForegroundService : Service() {
             onChunk = { bytes, len, amp ->
                 if (engine !== activeEngine) return@start
                 latestAmplitude = amp
+                DictationBus.liveAmplitude = amp
                 engine.sendAudioPcm16k(bytes, len)
-                if (DictationBus.state.value is DictationState.Listening) {
-                    emitListeningState(engine.supportsLiveInterim)
-                }
             },
             onError = { err ->
                 serviceScope.launch {

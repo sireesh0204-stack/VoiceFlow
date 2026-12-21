@@ -62,6 +62,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     private var lastUndoSnapshot: RewriteUndoSnapshot? = null
     private var lastLiveWriteMs: Long = 0L
     private var pendingHideRunnable: Runnable? = null
+    private var pendingScopeEvalRunnable: Runnable? = null
+    private var lastScopeEvalUptimeMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -124,9 +126,16 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        // Capture focused/clicked editable source immediately before recomposition/overlay taps
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        val type = event.eventType
+
+        // While actively dictating, opening the orbit, or dragging the pill, never stall the
+        // main UI thread with Accessibility Binder IPCs on noisy window-content ticks.
+        val sessionBusy = DictationBus.isSessionActive() ||
+            overlayManager?.isOrbitOpen == true ||
+            overlayManager?.isUserDragging == true
+
+        if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+            type == AccessibilityEvent.TYPE_VIEW_CLICKED
         ) {
             val src = event.source
             if (src != null) {
@@ -134,15 +143,25 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     lastEditableNode = editable
                 }
             }
+            if (!sessionBusy) {
+                scheduleTypingScopeEvaluation(delayMs = 28L)
+            }
+            return
         }
 
-        when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_FOCUSED,
-            AccessibilityEvent.TYPE_VIEW_CLICKED,
+        when (type) {
             AccessibilityEvent.TYPE_WINDOWS_CHANGED,
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (!sessionBusy) {
+                    scheduleTypingScopeEvaluation(delayMs = 45L)
+                }
+            }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                evaluateTypingScope()
+                // Content-change fires 30-60x/sec during scrolling, animations, and blinking carets.
+                // Coalesce aggressively so it never competes with 120Hz rendering.
+                if (!sessionBusy) {
+                    scheduleTypingScopeEvaluation(delayMs = 180L)
+                }
             }
         }
     }
@@ -156,6 +175,7 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         DictationBus.setAccessibilityConnected(false)
+        cancelPendingScopeEval()
         cancelPendingHide()
         overlayManager?.hide()
         serviceScope?.cancel()
@@ -424,6 +444,35 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         return null
     }
 
+    private fun scheduleTypingScopeEvaluation(delayMs: Long) {
+        val now = SystemClock.uptimeMillis()
+        // If a sooner evaluation is already queued, keep it; if enough time passed, coalesce cleanly
+        if (pendingScopeEvalRunnable != null) {
+            if (delayMs <= 45L) {
+                cancelPendingScopeEval()
+            } else {
+                return
+            }
+        }
+        val effectiveDelay = if (delayMs >= 150L && (now - lastScopeEvalUptimeMs) < 150L) {
+            delayMs
+        } else {
+            delayMs
+        }
+        val runnable = Runnable {
+            pendingScopeEvalRunnable = null
+            lastScopeEvalUptimeMs = SystemClock.uptimeMillis()
+            evaluateTypingScope()
+        }
+        pendingScopeEvalRunnable = runnable
+        mainHandler.postDelayed(runnable, effectiveDelay)
+    }
+
+    private fun cancelPendingScopeEval() {
+        pendingScopeEvalRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingScopeEvalRunnable = null
+    }
+
     private fun evaluateTypingScope() {
         val app = VoiceFlowApp.instance
         val cfg = app.settings.current
@@ -443,8 +492,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             }
         }
 
-        val focusedEditable = findFocusedEditableNode()
-        val focusedRaw = findRawFocusedInputNode()
+        // Single IPC pass over application windows to fetch both raw focus & editable focus
+        val (focusedRaw, focusedEditable) = findFocusedInputNodes(activeWindows)
         val isPassword = textInjector?.isPasswordField(focusedRaw) == true ||
             textInjector?.isPasswordField(focusedEditable) == true
         val editableFocused = focusedEditable != null && !isPassword
@@ -479,41 +528,34 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findRawFocusedInputNode(): AccessibilityNodeInfo? {
-        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+    private fun findFocusedInputNodes(
+        activeWindows: List<AccessibilityWindowInfo>
+    ): Pair<AccessibilityNodeInfo?, AccessibilityNodeInfo?> {
         val appWindows = activeWindows
             .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .sortedByDescending { if (it.isFocused || it.isActive) 1 else 0 }
 
+        var rawFocused: AccessibilityNodeInfo? = null
         for (w in appWindows) {
-            w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { return it }
-        }
-        return rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-    }
-
-    private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
-        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
-        // Inspect application windows in priority order (active/focused first), skipping overlays & IME
-        val appWindows = activeWindows
-            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .sortedByDescending { if (it.isFocused || it.isActive) 1 else 0 }
-
-        for (w in appWindows) {
-            val root = w.root ?: continue
-            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (focused != null) {
-                findEditableWithin(focused)?.let { return it }
-            }
+            val focused = w.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: continue
+            if (rawFocused == null) rawFocused = focused
+            findEditableWithin(focused)?.let { return rawFocused to it }
         }
 
         val rootFallback = rootInActiveWindow
         if (rootFallback != null) {
             val focused = rootFallback.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (focused != null) {
-                findEditableWithin(focused)?.let { return it }
+                if (rawFocused == null) rawFocused = focused
+                findEditableWithin(focused)?.let { return rawFocused to it }
             }
         }
-        return null
+        return rawFocused to null
+    }
+
+    private fun findFocusedEditableNode(): AccessibilityNodeInfo? {
+        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+        return findFocusedInputNodes(activeWindows).second
     }
 
     private fun findFirstEditableInTopAppWindow(): AccessibilityNodeInfo? {

@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ChatBubble
@@ -70,7 +71,6 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Timelapse
 import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Work
@@ -194,6 +194,10 @@ fun VoiceFlowScreen(
     var sandboxMessage by remember { mutableStateOf("") }
     var sandboxSearch by remember { mutableStateOf("") }
     var copiedHistoryId by remember { mutableStateOf<String?>(null) }
+
+    val homeScrollState = rememberScrollState()
+    val modelsScrollState = rememberScrollState()
+    val settingsScrollState = rememberScrollState()
 
     LaunchedEffect(statusBanner) {
         val current = statusBanner ?: return@LaunchedEffect
@@ -350,18 +354,23 @@ fun VoiceFlowScreen(
                 }
             }
 
-            // 3-Tab Body with smooth crossfade
+            // 3-Tab Body with lightweight 120Hz crossfade & preserved per-tab scroll state
             AnimatedContent(
                 targetState = selectedTab,
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+                transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(90)) },
                 modifier = Modifier.weight(1f),
                 label = "main_tab_content"
             ) { tab ->
                 val bottomClearance = if (imeVisible) 18.dp else 96.dp
+                val tabScroll = when (tab) {
+                    VoiceFlowTab.HOME -> homeScrollState
+                    VoiceFlowTab.MODELS -> modelsScrollState
+                    VoiceFlowTab.SETTINGS -> settingsScrollState
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(tabScroll)
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -1433,7 +1442,7 @@ private fun ActiveModelGlanceCard(
 private fun GestureLegendGrid() {
     val rows = listOf(
         Pair(Icons.Rounded.TouchApp to "Tap · Dictate", Icons.Rounded.PanToolAlt to "Hold · 5 Tones"),
-        Pair(Icons.Rounded.Undo to "2× Tap · Undo 6s", Icons.Rounded.Timelapse to "10s Idle · Fade")
+        Pair(Icons.AutoMirrored.Rounded.Undo to "2× Tap · Undo 6s", Icons.Rounded.Timelapse to "10s Idle · Fade")
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { (left, right) ->

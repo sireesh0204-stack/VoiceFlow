@@ -16,16 +16,21 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
+import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.View
 import com.voiceflow.app.R
 import com.voiceflow.app.data.RefinementStyle
+import com.voiceflow.app.service.DictationBus
 import com.voiceflow.app.service.DictationState
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Calm, zero-allocation 120Hz 3D Gemini Blue floating pill & 5-button Google-color radial orbit:
@@ -106,10 +111,17 @@ class RadialOrbitView(context: Context) : View(context) {
     private var isHoldingForOrbit: Boolean = false
     private var holdDurationMs: Long = 300L
 
-    private var lastFrameMs: Long = 0L
+    private var lastFrameNanos: Long = 0L
     private var breathElapsedSec: Float = 0f
     private var satAnimSec: Float = 0f
     private var frameLoopActive: Boolean = false
+
+    // Pre-allocated shadow pass tables (ZERO per-frame heap allocations at 120Hz!)
+    private val shadowSpreadsNormal = floatArrayOf(dp(8.2f), dp(5.0f), dp(2.7f), dp(1.1f))
+    private val shadowSpreadsElevated = floatArrayOf(dp(10.0f), dp(6.1f), dp(3.3f), dp(1.1f))
+    private val shadowYShifts = floatArrayOf(dp(2.5f), dp(1.5f), dp(0.8f), dp(0.2f))
+    private val shadowAlphasNormal = intArrayOf(14, 22, 34, 46)
+    private val shadowAlphasElevated = intArrayOf(14, 22, 34, 54)
 
     // 10-second idle translucency timer
     private val idleDimRunnable = Runnable {
@@ -187,11 +199,24 @@ class RadialOrbitView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val emblemBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val emblemShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        colorFilter = PorterDuffColorFilter(Color.argb(72, 10, 18, 56), PorterDuff.Mode.SRC_IN)
-    }
     private val emblemBitmap: Bitmap? = runCatching {
-        BitmapFactory.decodeResource(context.resources, R.drawable.ic_voiceflow_emblem)
+        val raw = BitmapFactory.decodeResource(context.resources, R.drawable.ic_voiceflow_emblem)
+            ?: return@runCatching null
+        // Pre-bake the exact display-sized emblem + subtle drop shadow ONCE in init
+        // so 120Hz frames perform 1 single tiny GPU blit instead of 2x 256px color-filtered draws.
+        val targetPx = dp(46f).roundToInt().coerceAtLeast(32)
+        val shadowOffsetPx = dp(1.4f)
+        val out = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = PorterDuffColorFilter(Color.argb(72, 10, 18, 56), PorterDuff.Mode.SRC_IN)
+        }
+        val dstShadow = RectF(0f, shadowOffsetPx, targetPx.toFloat(), targetPx.toFloat() + shadowOffsetPx)
+        c.drawBitmap(raw, null, dstShadow, shadowPaint)
+        val dstMain = RectF(0f, 0f, targetPx.toFloat(), targetPx.toFloat())
+        c.drawBitmap(raw, null, dstMain, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        if (raw !== out) raw.recycle()
+        out
     }.getOrNull()
 
     private val feedbackGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -230,25 +255,52 @@ class RadialOrbitView(context: Context) : View(context) {
         )
     }
 
-    private val frameRunnable = object : Runnable {
-        override fun run() {
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
             if (!isAttachedToWindow) {
                 frameLoopActive = false
+                updateRequestedFrameRate(high = false)
                 return
             }
-            val now = SystemClock.uptimeMillis()
-            val dt = if (lastFrameMs == 0L) 0.0083f else ((now - lastFrameMs) / 1000f).coerceIn(0.003f, 0.04f)
-            lastFrameMs = now
+            val dt = if (lastFrameNanos == 0L) {
+                0.008333f
+            } else {
+                ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.002f, 0.04f)
+            }
+            lastFrameNanos = frameTimeNanos
 
-            stepPhysics(now, dt)
-            // Apply smooth idle translucency via hardware-accelerated View.alpha
-            alpha = idleOpacitySpring.value.coerceIn(IDLE_TRANSLUCENT_ALPHA, 1f)
+            val nowMs = SystemClock.uptimeMillis()
+            stepPhysics(nowMs, dt)
+
+            // Only touch View.alpha when opacity is actually animating (avoids extra hardware layer pass at 1.0)
+            val nextAlpha = if (idleOpacitySpring.isSettled && idleOpacitySpring.target >= 0.999f) {
+                1f
+            } else {
+                idleOpacitySpring.value.coerceIn(IDLE_TRANSLUCENT_ALPHA, 1f)
+            }
+            if (abs(alpha - nextAlpha) > 0.002f) {
+                alpha = nextAlpha
+            }
             invalidate()
 
             if (needsContinuousFrames()) {
-                postOnAnimation(this)
+                Choreographer.getInstance().postFrameCallback(this)
             } else {
                 frameLoopActive = false
+                lastFrameNanos = 0L
+                updateRequestedFrameRate(high = false)
+            }
+        }
+    }
+
+    private fun updateRequestedFrameRate(high: Boolean) {
+        if (Build.VERSION.SDK_INT >= 35) {
+            runCatching {
+                requestedFrameRate = if (high) {
+                    View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+                } else {
+                    View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
+                }
             }
         }
     }
@@ -390,7 +442,7 @@ class RadialOrbitView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        lastFrameMs = 0L
+        lastFrameNanos = 0L
         idleOpacitySpring.snapTo(1f)
         alpha = 1f
         scheduleIdleDimIfIdle()
@@ -400,15 +452,18 @@ class RadialOrbitView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         removeCallbacks(idleDimRunnable)
         frameLoopActive = false
-        removeCallbacks(frameRunnable)
+        lastFrameNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        updateRequestedFrameRate(high = false)
         super.onDetachedFromWindow()
     }
 
     private fun ensureFrameLoopRunning() {
         if (!frameLoopActive && isAttachedToWindow) {
             frameLoopActive = true
-            lastFrameMs = SystemClock.uptimeMillis()
-            postOnAnimation(frameRunnable)
+            lastFrameNanos = 0L
+            updateRequestedFrameRate(high = true)
+            Choreographer.getInstance().postFrameCallback(frameCallback)
         }
     }
 
@@ -430,6 +485,9 @@ class RadialOrbitView(context: Context) : View(context) {
     }
 
     private fun stepPhysics(nowMs: Long, dt: Float) {
+        if (dictationState is DictationState.Listening) {
+            voiceGlowSpring.target = max(0f, DictationBus.liveAmplitude)
+        }
         orbScaleSpring.step(dt)
         listenIntensitySpring.step(dt)
         voiceGlowSpring.step(dt)
@@ -571,16 +629,14 @@ class RadialOrbitView(context: Context) : View(context) {
         elevated: Boolean
     ) {
         val baseY = cy + dp(if (elevated) 5.0f else 3.4f)
-        val extraScale = if (elevated) 1.22f else 1.0f
-        val spreads = floatArrayOf(dp(8.2f) * extraScale, dp(5.0f) * extraScale, dp(2.7f) * extraScale, dp(1.1f))
-        val yShifts = floatArrayOf(dp(2.5f), dp(1.5f), dp(0.8f), dp(0.2f))
-        val alphas = intArrayOf(14, 22, 34, if (elevated) 54 else 46)
+        val spreads = if (elevated) shadowSpreadsElevated else shadowSpreadsNormal
+        val alphas = if (elevated) shadowAlphasElevated else shadowAlphasNormal
 
         for (i in spreads.indices) {
             val sp = spreads[i]
             val sw = halfW + sp * 0.85f
             val sh = halfH + sp * 0.72f
-            val sy = baseY + yShifts[i]
+            val sy = baseY + shadowYShifts[i]
             shadowPillRect.set(cx - sw, sy - sh, cx + sw, sy + sh)
             pillShadowLayerPaint.color = Color.argb(alphas[i], 6, 10, 28)
             canvas.drawRoundRect(shadowPillRect, sh, sh, pillShadowLayerPaint)
@@ -764,8 +820,6 @@ class RadialOrbitView(context: Context) : View(context) {
             val bmp = emblemBitmap
             if (bmp != null) {
                 val half = dp(23f)
-                reusableRect.set(-half, -half + dp(1.4f), half, half + dp(1.4f))
-                canvas.drawBitmap(bmp, null, reusableRect, emblemShadowPaint)
                 reusableRect.set(-half, -half, half, half)
                 canvas.drawBitmap(bmp, null, reusableRect, emblemBitmapPaint)
             } else {
