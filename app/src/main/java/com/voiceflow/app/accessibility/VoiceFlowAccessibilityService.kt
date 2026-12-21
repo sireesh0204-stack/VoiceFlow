@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -42,6 +43,15 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         var lastWrittenText: String? = null
     )
 
+    private data class RewriteUndoSnapshot(
+        val pinnedNode: AccessibilityNodeInfo?,
+        val pinnedWindowId: Int,
+        val pinnedViewId: String?,
+        val restoreText: String,
+        val restoreCursorPos: Int,
+        val expiresAtUptimeMs: Long
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var serviceScope: CoroutineScope? = null
     private var overlayManager: FloatingOverlayManager? = null
@@ -49,6 +59,7 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
 
     private var lastEditableNode: AccessibilityNodeInfo? = null
     private var activeBaseline: LiveBoxBaseline? = null
+    private var lastUndoSnapshot: RewriteUndoSnapshot? = null
     private var lastLiveWriteMs: Long = 0L
     private var pendingHideRunnable: Runnable? = null
 
@@ -72,6 +83,9 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             },
             onOrbitStyleSelected = { style ->
                 handleOrbitStyleSelection(style)
+            },
+            onDoubleTapUndo = {
+                DictationBus.emitBoxCommand(LiveBoxCommand.UndoLastRewrite)
             },
             onKillFloatingButton = {
                 app.settings.setMasterEnabled(false)
@@ -148,6 +162,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         serviceScope = null
         lastEditableNode = null
         activeBaseline = null
+        lastUndoSnapshot = null
+        DictationBus.clearUndoWindow()
         super.onDestroy()
     }
 
@@ -155,6 +171,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         val injector = textInjector ?: return
         when (cmd) {
             is LiveBoxCommand.CaptureBaseline -> {
+                lastUndoSnapshot = null
+                DictationBus.clearUndoWindow()
                 val target = resolveEditableTargetNode()
                 val safeTarget = target?.takeUnless { injector.isPasswordField(it) }
                 val text = injector.readNodeText(safeTarget)
@@ -219,6 +237,31 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     resolveEditableTargetNode()?.takeUnless { injector.isPasswordField(it) }
                 }
 
+                // Compute pre-rewrite restore snapshot BEFORE modifying the field (never for password fields!)
+                val restoreCandidate: Pair<String, Int>? = if (
+                    cmd.wasRewrite && target != null && !injector.isPasswordField(target)
+                ) {
+                    if (cmd.replaceWholeField) {
+                        val orig = baseline?.text?.takeIf { it.isNotEmpty() }
+                            ?: cmd.originalBeforeRewrite.orEmpty()
+                        val cursor = baseline?.selEnd ?: orig.length
+                        orig to cursor
+                    } else if (!cmd.originalBeforeRewrite.isNullOrBlank()) {
+                        val splicedOrig = TextSpliceHelper.splice(
+                            existingText = baseline?.text.orEmpty(),
+                            selectionStart = baseline?.selStart ?: -1,
+                            selectionEnd = baseline?.selEnd ?: -1,
+                            insertion = cmd.originalBeforeRewrite,
+                            replaceWholeField = false
+                        )
+                        splicedOrig.newText to splicedOrig.newCursorPos
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+
                 val outcome = injector.commitFinal(
                     targetNode = target,
                     baselineText = if (cmd.replaceWholeField) null else baseline?.text,
@@ -228,6 +271,27 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     replaceWholeField = cmd.replaceWholeField
                 )
                 Log.d(TAG, "CommitFinalText outcome=$outcome len=${cmd.text.length}")
+
+                val armedUndo = restoreCandidate != null &&
+                    restoreCandidate.first.isNotBlank() &&
+                    restoreCandidate.first != cmd.text &&
+                    (outcome == InjectionOutcome.DIRECT_SET_TEXT || outcome == InjectionOutcome.CLIPBOARD_PASTE)
+
+                if (armedUndo && target != null) {
+                    val nowUp = SystemClock.uptimeMillis()
+                    lastUndoSnapshot = RewriteUndoSnapshot(
+                        pinnedNode = baseline?.pinnedNode ?: target,
+                        pinnedWindowId = baseline?.pinnedWindowId ?: target.windowId,
+                        pinnedViewId = baseline?.pinnedViewId ?: target.viewIdResourceName,
+                        restoreText = restoreCandidate!!.first,
+                        restoreCursorPos = restoreCandidate.second.coerceIn(0, restoreCandidate.first.length),
+                        expiresAtUptimeMs = nowUp + DictationBus.UNDO_WINDOW_MS
+                    )
+                    DictationBus.armUndoWindow(nowUp)
+                } else {
+                    lastUndoSnapshot = null
+                    DictationBus.clearUndoWindow()
+                }
 
                 when (outcome) {
                     InjectionOutcome.DIRECT_SET_TEXT,
@@ -249,6 +313,46 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     if (target != null && !injector.isPasswordField(target)) {
                         injector.setTextDirect(target, baseline.text, baseline.selEnd)
                     }
+                }
+            }
+
+            is LiveBoxCommand.UndoLastRewrite -> {
+                val snap = lastUndoSnapshot
+                lastUndoSnapshot = null
+                DictationBus.clearUndoWindow()
+                if (snap == null || SystemClock.uptimeMillis() > snap.expiresAtUptimeMs) return
+
+                val target = resolvePinnedNode(snap.pinnedNode, snap.pinnedWindowId, snap.pinnedViewId)
+                if (target != null && !injector.isPasswordField(target)) {
+                    val directOk = injector.setTextDirect(target, snap.restoreText, snap.restoreCursorPos)
+                    if (directOk) {
+                        DictationBus.showFeedback("Undone", isError = false, durationMs = 1100L)
+                    } else {
+                        val fallbackOutcome = injector.commitFinal(
+                            targetNode = target,
+                            baselineText = null,
+                            baselineSelStart = -1,
+                            baselineSelEnd = -1,
+                            text = snap.restoreText,
+                            replaceWholeField = true
+                        )
+                        val msg = if (fallbackOutcome == InjectionOutcome.COPIED_ONLY_FALLBACK) {
+                            "Original copied"
+                        } else {
+                            "Undone"
+                        }
+                        DictationBus.showFeedback(msg, isError = false, durationMs = 1200L)
+                    }
+                } else {
+                    injector.commitFinal(
+                        targetNode = null,
+                        baselineText = null,
+                        baselineSelStart = -1,
+                        baselineSelEnd = -1,
+                        text = snap.restoreText,
+                        replaceWholeField = true
+                    )
+                    DictationBus.showFeedback("Original copied", isError = false, durationMs = 1400L)
                 }
             }
         }
@@ -273,19 +377,25 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         return textInjector?.readNodeText(node)?.trim().orEmpty()
     }
 
-    private fun resolvePinnedNode(baseline: LiveBoxBaseline): AccessibilityNodeInfo? {
+    private fun resolvePinnedNode(baseline: LiveBoxBaseline): AccessibilityNodeInfo? =
+        resolvePinnedNode(baseline.pinnedNode, baseline.pinnedWindowId, baseline.pinnedViewId)
+
+    private fun resolvePinnedNode(
+        pinned: AccessibilityNodeInfo?,
+        pinnedWindowId: Int,
+        pinnedViewId: String?
+    ): AccessibilityNodeInfo? {
         val injector = textInjector ?: return null
-        val pinned = baseline.pinnedNode
         if (pinned != null && pinned.refresh() && injector.isEditableTextTarget(pinned)) {
             return pinned
         }
         // Fallback only if currently focused node belongs to the exact same window & explicit non-null viewId
         val focused = findFocusedEditableNode()
         if (focused != null &&
-            baseline.pinnedWindowId >= 0 &&
-            baseline.pinnedViewId != null &&
-            focused.windowId == baseline.pinnedWindowId &&
-            focused.viewIdResourceName == baseline.pinnedViewId
+            pinnedWindowId >= 0 &&
+            pinnedViewId != null &&
+            focused.windowId == pinnedWindowId &&
+            focused.viewIdResourceName == pinnedViewId
         ) {
             return focused
         }

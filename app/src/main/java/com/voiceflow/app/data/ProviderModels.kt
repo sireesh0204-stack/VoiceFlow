@@ -234,8 +234,16 @@ data class ApiProviderProfile(
             ),
             rewriteModels = listOf(
                 DiscoveredModel(
+                    id = "gemini-helium",
+                    displayName = "Gemini Helium (Fast · Low Thinking)",
+                    isVoiceCapable = false,
+                    isRewriteCapable = true,
+                    voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,
+                    supportedMethods = listOf("generateContent")
+                ),
+                DiscoveredModel(
                     id = "gemini-4-hydrogen",
-                    displayName = "Gemini 4 Hydrogen (Fast · Low Thinking)",
+                    displayName = "Gemini 4 Hydrogen (Low Thinking)",
                     isVoiceCapable = false,
                     isRewriteCapable = true,
                     voiceTransport = VoiceTransport.GEMINI_AUDIO_REST,

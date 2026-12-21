@@ -12,7 +12,7 @@ data class VoiceFlowConfig(
     val activeVoiceProviderId: String = ApiProviderProfile.DEFAULT_GEMINI_ID,
     val activeVoiceModelId: String = "gemini-transcribe-live-1",
     val activeRewriteProviderId: String = ApiProviderProfile.DEFAULT_GEMINI_ID,
-    val activeRewriteModelId: String = "gemini-4-hydrogen",
+    val activeRewriteModelId: String = VoiceFlowSettings.DEFAULT_REWRITE_MODEL_ID,
     val transcriptionMode: TranscriptionMode = TranscriptionMode.SMART,
     val autoCorrectNonSmartPhrases: Boolean = true,
     val orbitExistingTextBehavior: OrbitExistingTextBehavior = OrbitExistingTextBehavior.REWRITE_EXISTING_OR_DICTATE,
@@ -34,9 +34,9 @@ data class VoiceFlowConfig(
     }
 }
 
-class VoiceFlowSettings(context: Context) {
+class VoiceFlowSettings(private val appContext: Context) {
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<VoiceFlowConfig> = _config.asStateFlow()
@@ -46,6 +46,7 @@ class VoiceFlowSettings(context: Context) {
 
     fun setMasterEnabled(enabled: Boolean) {
         update { it.copy(masterEnabled = enabled) }
+        com.voiceflow.app.service.VoiceFlowTileService.requestTileSync(appContext)
     }
 
     fun setTranscriptionMode(mode: TranscriptionMode) {
@@ -201,17 +202,46 @@ class VoiceFlowSettings(context: Context) {
         val vocabRaw = prefs.getString(KEY_CUSTOM_VOCAB, "") ?: ""
         val langsRaw = prefs.getString(KEY_LANGUAGE_CODES, "") ?: ""
 
+        val activeRewriteProviderId = prefs.getString(KEY_ACTIVE_REWRITE_PROVIDER, providers.first().id)
+            ?: providers.first().id
+        var activeRewriteModelId = prefs.getString(KEY_ACTIVE_REWRITE_MODEL, DEFAULT_REWRITE_MODEL_ID)
+            ?: DEFAULT_REWRITE_MODEL_ID
+        var resolvedProviders = providers
+
+        // One-time seamless upgrade of the old default ("gemini-4-hydrogen") -> "gemini-helium"
+        // without touching any user-chosen third-party or custom rewrite model.
+        if (!prefs.getBoolean(KEY_MIGRATED_HELIUM_DEFAULT, false)) {
+            if (activeRewriteProviderId == ApiProviderProfile.DEFAULT_GEMINI_ID &&
+                (activeRewriteModelId.isBlank() || activeRewriteModelId == "gemini-4-hydrogen")
+            ) {
+                activeRewriteModelId = DEFAULT_REWRITE_MODEL_ID
+            }
+            val heliumEntry = ApiProviderProfile.defaultGeminiProfile().rewriteModels.first()
+            resolvedProviders = resolvedProviders.map { p ->
+                if (p.id == ApiProviderProfile.DEFAULT_GEMINI_ID &&
+                    p.rewriteModels.none { it.id == DEFAULT_REWRITE_MODEL_ID }
+                ) {
+                    p.copy(rewriteModels = listOf(heliumEntry) + p.rewriteModels)
+                } else {
+                    p
+                }
+            }
+            prefs.edit()
+                .putBoolean(KEY_MIGRATED_HELIUM_DEFAULT, true)
+                .putString(KEY_ACTIVE_REWRITE_MODEL, activeRewriteModelId)
+                .putString(KEY_PROVIDERS, JSONArray(resolvedProviders.map { it.toJson() }).toString())
+                .apply()
+        }
+
         return VoiceFlowConfig(
             masterEnabled = prefs.getBoolean(KEY_MASTER_ENABLED, true),
-            providers = providers,
-            activeVoiceProviderId = prefs.getString(KEY_ACTIVE_VOICE_PROVIDER, providers.first().id)
-                ?: providers.first().id,
+            providers = resolvedProviders,
+            activeVoiceProviderId = prefs.getString(KEY_ACTIVE_VOICE_PROVIDER, resolvedProviders.first().id)
+                ?: resolvedProviders.first().id,
             activeVoiceModelId = prefs.getString(KEY_ACTIVE_VOICE_MODEL, "gemini-transcribe-live-1")
                 ?: "gemini-transcribe-live-1",
-            activeRewriteProviderId = prefs.getString(KEY_ACTIVE_REWRITE_PROVIDER, providers.first().id)
-                ?: providers.first().id,
-            activeRewriteModelId = prefs.getString(KEY_ACTIVE_REWRITE_MODEL, "gemini-4-hydrogen")
-                ?: "gemini-4-hydrogen",
+            activeRewriteProviderId = activeRewriteProviderId,
+            activeRewriteModelId = activeRewriteModelId,
             transcriptionMode = mode,
             autoCorrectNonSmartPhrases = prefs.getBoolean(KEY_AUTO_CORRECT_NON_SMART, true),
             orbitExistingTextBehavior = orbitBehavior,
@@ -242,6 +272,7 @@ class VoiceFlowSettings(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_REWRITE_MODEL_ID = "gemini-helium"
         private const val PREFS_NAME = "voiceflow_settings"
         private const val KEY_MASTER_ENABLED = "master_enabled"
         private const val KEY_PROVIDERS = "providers_json"
@@ -249,6 +280,7 @@ class VoiceFlowSettings(context: Context) {
         private const val KEY_ACTIVE_VOICE_MODEL = "active_voice_model"
         private const val KEY_ACTIVE_REWRITE_PROVIDER = "active_rewrite_provider"
         private const val KEY_ACTIVE_REWRITE_MODEL = "active_rewrite_model"
+        private const val KEY_MIGRATED_HELIUM_DEFAULT = "migrated_helium_rewrite_default_v1"
         private const val KEY_TRANSCRIPTION_MODE = "transcription_mode"
         private const val KEY_AUTO_CORRECT_NON_SMART = "auto_correct_non_smart"
         private const val KEY_ORBIT_BEHAVIOR = "orbit_existing_text_behavior"

@@ -94,4 +94,34 @@ class ModelDiscoveryClassifierTest {
         assertEquals(VoiceTransport.OPENAI_AUDIO_REST, groqResult.voiceModels[0].voiceTransport)
         assertFalse(groqResult.rewriteModels.isEmpty())
     }
+
+    @Test
+    fun `ranks gemini-helium first for rewrite and enables LOW thinking level`() {
+        val sample = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-4-hydrogen",
+                  "displayName": "Gemini 4 Hydrogen",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-helium",
+                  "displayName": "Gemini Helium",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-4-neon",
+                  "displayName": "Gemini 4 Neon",
+                  "supportedGenerationMethods": ["generateContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val (parsed, _) = ModelClassifier.parseGeminiModelsJson(sample)
+        val result = ModelClassifier.buildDiscoveryResult(parsed)
+        assertEquals("gemini-helium", result.rewriteModels.first().id)
+        assertEquals("gemini-helium", com.voiceflow.app.data.VoiceFlowConfig().activeRewriteModelId)
+        assertTrue(com.voiceflow.app.provider.PhraseRewriteService.supportsThinkingLevel("gemini-helium"))
+    }
 }

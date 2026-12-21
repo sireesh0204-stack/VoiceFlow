@@ -212,17 +212,18 @@ object ModelClassifier {
     private fun rewritePriorityRank(model: DiscoveredModel): Int {
         val lower = model.id.lowercase()
         return when {
-            lower.contains("helium") -> 0
-            lower == "gemini-4-hydrogen" -> 1
-            lower.contains("gemini-4-argon") -> 2
-            lower.contains("gemini-4-neon") -> 3
-            lower.contains("gemini-3.5-flash-lite") || lower.contains("gemini-3.8-flash") -> 4
-            lower.contains("gemini-2.5-flash") && !lower.contains("preview") -> 5
-            lower.contains("flash-lite") -> 6
-            lower.contains("flash") -> 7
-            lower.contains("gpt-4o-mini") || lower.contains("gpt-4.1-mini") || lower.contains("gpt-5-mini") -> 8
-            lower.contains("llama-3.3") || lower.contains("llama-3.1-8b-instant") -> 9
-            lower.contains("mini") || lower.contains("small") || lower.contains("instant") || lower.contains("haiku") -> 10
+            lower == "gemini-helium" -> 0
+            lower.contains("helium") -> 1
+            lower == "gemini-4-hydrogen" -> 2
+            lower.contains("gemini-4-argon") -> 3
+            lower.contains("gemini-4-neon") -> 4
+            lower.contains("gemini-3.5-flash-lite") || lower.contains("gemini-3.8-flash") -> 5
+            lower.contains("gemini-2.5-flash") && !lower.contains("preview") -> 6
+            lower.contains("flash-lite") -> 7
+            lower.contains("flash") -> 8
+            lower.contains("gpt-4o-mini") || lower.contains("gpt-4.1-mini") || lower.contains("gpt-5-mini") -> 9
+            lower.contains("llama-3.3") || lower.contains("llama-3.1-8b-instant") -> 10
+            lower.contains("mini") || lower.contains("small") || lower.contains("instant") || lower.contains("haiku") -> 11
             else -> 15
         }
     }

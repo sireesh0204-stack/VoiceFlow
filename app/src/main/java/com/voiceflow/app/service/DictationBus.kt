@@ -2,6 +2,7 @@ package com.voiceflow.app.service
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.voiceflow.app.data.RefinementStyle
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,8 +44,14 @@ sealed class DictationState {
 sealed class LiveBoxCommand {
     data object CaptureBaseline : LiveBoxCommand()
     data class UpdateLiveText(val text: String) : LiveBoxCommand()
-    data class CommitFinalText(val text: String, val replaceWholeField: Boolean) : LiveBoxCommand()
+    data class CommitFinalText(
+        val text: String,
+        val replaceWholeField: Boolean,
+        val wasRewrite: Boolean = false,
+        val originalBeforeRewrite: String? = null
+    ) : LiveBoxCommand()
     data object RevertBaseline : LiveBoxCommand()
+    data object UndoLastRewrite : LiveBoxCommand()
 }
 
 /**
@@ -67,8 +74,29 @@ object DictationBus {
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
 
+    const val UNDO_WINDOW_MS = 6_000L
+
     @Volatile
     var lastLiveDirectSucceeded: Boolean = false
+
+    @Volatile
+    var undoAvailableUntilUptimeMs: Long = 0L
+
+    fun armUndoWindow(
+        nowUptimeMs: Long = SystemClock.uptimeMillis(),
+        windowMs: Long = UNDO_WINDOW_MS
+    ) {
+        undoAvailableUntilUptimeMs = nowUptimeMs + windowMs
+    }
+
+    fun clearUndoWindow() {
+        undoAvailableUntilUptimeMs = 0L
+    }
+
+    fun isUndoWindowActive(nowUptimeMs: Long = SystemClock.uptimeMillis()): Boolean {
+        val until = undoAvailableUntilUptimeMs
+        return until > 0L && nowUptimeMs <= until
+    }
 
     fun updateState(newState: DictationState) {
         if (newState !is DictationState.Feedback) {

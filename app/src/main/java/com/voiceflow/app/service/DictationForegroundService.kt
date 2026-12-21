@@ -133,6 +133,7 @@ class DictationForegroundService : Service() {
         }
 
         stopCurrentCaptureOnly()
+        DictationBus.clearUndoWindow()
         activeStyle = style
         latestInterim = ""
         latestFinal = ""
@@ -307,8 +308,22 @@ class DictationForegroundService : Service() {
                     rawTranscript
                 }
 
+                val didRewrite = style != RefinementStyle.NONE ||
+                    (needsRewrite && finalOutput != rawTranscript)
+                app.history.record(
+                    text = finalOutput,
+                    style = style,
+                    wasRewrite = didRewrite,
+                    originalText = if (didRewrite) rawTranscript else null
+                )
+
                 DictationBus.emitBoxCommand(
-                    LiveBoxCommand.CommitFinalText(finalOutput, replaceWholeField = false)
+                    LiveBoxCommand.CommitFinalText(
+                        text = finalOutput,
+                        replaceWholeField = false,
+                        wasRewrite = didRewrite,
+                        originalBeforeRewrite = if (didRewrite) rawTranscript else null
+                    )
                 )
             } catch (e: Exception) {
                 DictationBus.showFeedback(e.message ?: "Dictation failed", isError = true)
@@ -356,8 +371,19 @@ class DictationForegroundService : Service() {
                 )
                 result.onSuccess { rewritten ->
                     if (rewritten.isNotBlank()) {
+                        app.history.record(
+                            text = rewritten,
+                            style = style,
+                            wasRewrite = true,
+                            originalText = trimmed
+                        )
                         DictationBus.emitBoxCommand(
-                            LiveBoxCommand.CommitFinalText(rewritten, replaceWholeField = true)
+                            LiveBoxCommand.CommitFinalText(
+                                text = rewritten,
+                                replaceWholeField = true,
+                                wasRewrite = true,
+                                originalBeforeRewrite = trimmed
+                            )
                         )
                     } else {
                         DictationBus.showFeedback("Empty rewrite returned", isError = true)

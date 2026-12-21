@@ -9,6 +9,8 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -20,17 +22,20 @@ import android.view.View
 import com.voiceflow.app.R
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.service.DictationState
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.sin
 
 /**
- * Ultra-fluid 120Hz Gemini Live floating orb & Google-color icon-only radial orbit:
- * - Main orb: borderless (no white outline) animated two-color Gemini Live Indigo <-> Purple
- *   gradient fill with layered soft elevation shadow, crisp white 4-point Gemini sparkle,
- *   and breathing indigo-purple gradient ripples while listening.
- * - Orbit menu: 5 icon-only circular buttons (no text labels, no guiding lines!) filled with
- *   animated Google-brand color gradients and soft elevation shadows, spanning edge-to-edge.
+ * Calm, zero-allocation 120Hz 3D Gemini Blue floating pill & 5-button Google-color radial orbit:
+ * - IDLE: Completely still (zero idle GPU loop!). After 10s of idle inactivity, smoothly fades
+ *   to a sleek translucent ghost (alpha = 0.34) until touched or activated.
+ * - ACTIVE (Connecting / Listening / Processing): Soothing meditative 8-second breath cycle
+ *   (4.0s gentle inhale -> 4.0s gentle exhale) smoothly swelling the 3D pill & soft Gemini Blue
+ *   glow halo, plus a subtle silky glow brightness lift when speech is detected (zero fast ripples,
+ *   zero emblem wobble).
+ * - ORBIT_MENU: 5 icon-only animated Google-color jewel buttons spanning a 180° edge-to-edge arc.
  */
 class RadialOrbitView(context: Context) : View(context) {
 
@@ -51,7 +56,7 @@ class RadialOrbitView(context: Context) : View(context) {
                 field = value
                 tooltipSpring.target = if (value != null) 1f else 0f
                 if (value != null) {
-                    tooltipSpring.impulse(3.2f)
+                    tooltipSpring.impulse(3.0f)
                 }
                 ensureFrameLoopRunning()
             }
@@ -76,15 +81,17 @@ class RadialOrbitView(context: Context) : View(context) {
     )
 
     val micRadiusPx: Float = dp(21f)
-    val pillHalfWidthPx: Float = dp(30f)   // Sleek 60dp wide 3D capsule framing the 2:1 emblem
+    val pillHalfWidthPx: Float = dp(30f)   // Sleek 60dp wide 3D capsule
     val pillHalfHeightPx: Float = dp(19f)  // 38dp tall tactile 3D pill
     val satelliteRadiusPx: Float = dp(20f)
     val orbitRadiusPx: Float = dp(78f)
 
-    // Real-time 120Hz spring states
+    // Real-time 120Hz springs
     private val orbScaleSpring = SpringValue.snappy(1f)
-    private val listenIntensitySpring = SpringValue.silky(0f)
-    private val voiceEnergySpring = SpringValue.audioEnvelope(0f)
+    private val listenIntensitySpring = SpringValue(initial = 0f, stiffness = 120f, dampingRatio = 0.92f)
+    // Slow, silky voice glow envelope so speech gently brightens the aura without jitter
+    private val voiceGlowSpring = SpringValue(initial = 0f, stiffness = 65f, dampingRatio = 0.94f)
+    private val idleOpacitySpring = SpringValue(initial = 1f, stiffness = 130f, dampingRatio = 0.94f)
     private val holdChargeSpring = SpringValue.silky(0f)
     private val tooltipSpring = SpringValue.snappy(0f)
     private val checkDrawSpring = SpringValue.silky(0f)
@@ -100,8 +107,20 @@ class RadialOrbitView(context: Context) : View(context) {
     private var holdDurationMs: Long = 300L
 
     private var lastFrameMs: Long = 0L
-    private var animTimeSec: Float = 0f
+    private var breathElapsedSec: Float = 0f
+    private var satAnimSec: Float = 0f
     private var frameLoopActive: Boolean = false
+
+    // 10-second idle translucency timer
+    private val idleDimRunnable = Runnable {
+        if (displayMode == DisplayMode.COMPACT_ORB &&
+            dictationState is DictationState.Idle &&
+            !isHoldingForOrbit
+        ) {
+            idleOpacitySpring.target = IDLE_TRANSLUCENT_ALPHA
+            ensureFrameLoopRunning()
+        }
+    }
 
     // Reusable geometry & matrices (zero per-frame allocations at 120fps)
     private val bodyMatrix = Matrix()
@@ -113,24 +132,9 @@ class RadialOrbitView(context: Context) : View(context) {
     private val pillRect = RectF()
     private val shadowPillRect = RectF()
     private val mainStarPath = Path()
-    private val miniStarPath = Path()
     private val polishPath = Path()
 
-    // Cached 3D pill bevel shaders (top glass cushion + bottom 3D curvature shade)
-    private var cachedTopBevelShader: LinearGradient? = null
-    private var cachedBottomShadeShader: LinearGradient? = null
-    private val pillBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val pillShadowLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val emblemShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-        colorFilter = android.graphics.PorterDuffColorFilter(
-            Color.argb(72, 10, 18, 56),
-            android.graphics.PorterDuff.Mode.SRC_IN
-        )
-    }
-
-    // Cached unit-radius shaders transformed via Matrix (zero per-frame RadialGradient allocations!)
+    // Cached unit-radius shaders (zero per-frame allocations)
     private val unitAmbientShadowShader = RadialGradient(
         0f,
         0f,
@@ -156,24 +160,23 @@ class RadialOrbitView(context: Context) : View(context) {
         Shader.TileMode.CLAMP
     )
 
-    // Cached orb shaders
     private var cachedCenterX = Float.NaN
     private var cachedCenterY = Float.NaN
     private var cachedOrbBodyShader: LinearGradient? = null
     private var cachedAuraSweepShader: SweepGradient? = null
+    private var cachedTopBevelShader: LinearGradient? = null
+    private var cachedBottomShadeShader: LinearGradient? = null
 
-    // Cached animated Google-color gradient shaders for the 5 orbiting buttons (origin-centered, transformed per button)
     private val googleSatShaders: Array<LinearGradient>
 
-    // Soft layered drop shadow paints (no harsh edges, works on both dark & light apps)
     private val ambientShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val keyShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val outerBreathRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp(2.2f)
+    private val pillShadowLayerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val micFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pillBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassSpecPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val chargeArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -184,9 +187,13 @@ class RadialOrbitView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val emblemBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val emblemShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = PorterDuffColorFilter(Color.argb(72, 10, 18, 56), PorterDuff.Mode.SRC_IN)
+    }
     private val emblemBitmap: Bitmap? = runCatching {
         BitmapFactory.decodeResource(context.resources, R.drawable.ic_voiceflow_emblem)
     }.getOrNull()
+
     private val feedbackGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.6f)
@@ -214,9 +221,6 @@ class RadialOrbitView(context: Context) : View(context) {
     init {
         buildStarPathInto(mainStarPath, 0f, 0f, dp(10.5f))
         val sr = satelliteRadiusPx
-        // 5 animated Google-brand two-tone gradient fills:
-        // 0: Polish (Google Blue), 1: Professional (Gemini Indigo-Purple),
-        // 2: Casual (Google Green), 3: Compact (Google Yellow-Amber), 4: Elaborate (Google Red-Coral)
         googleSatShaders = arrayOf(
             LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#4285F4"), Color.parseColor("#1A73E8"), Color.parseColor("#60A5FA")), null, Shader.TileMode.MIRROR),
             LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#4F46E5"), Color.parseColor("#7C3AED"), Color.parseColor("#8B5CF6")), null, Shader.TileMode.MIRROR),
@@ -235,31 +239,51 @@ class RadialOrbitView(context: Context) : View(context) {
             val now = SystemClock.uptimeMillis()
             val dt = if (lastFrameMs == 0L) 0.0083f else ((now - lastFrameMs) / 1000f).coerceIn(0.003f, 0.04f)
             lastFrameMs = now
-            animTimeSec += dt
 
             stepPhysics(now, dt)
+            // Apply smooth idle translucency via hardware-accelerated View.alpha
+            alpha = idleOpacitySpring.value.coerceIn(IDLE_TRANSLUCENT_ALPHA, 1f)
             invalidate()
 
-            // Full 120Hz when active/orbiting/springing; gentle 30Hz throttle when calm idle to save battery!
-            val isCalmIdle = displayMode == DisplayMode.COMPACT_ORB &&
-                dictationState is DictationState.Idle &&
-                !isHoldingForOrbit &&
-                orbScaleSpring.isSettled &&
-                listenIntensitySpring.isSettled &&
-                voiceEnergySpring.isSettled &&
-                holdChargeSpring.isSettled
-            if (isCalmIdle) {
-                postDelayed(this, 33L)
-            } else {
+            if (needsContinuousFrames()) {
                 postOnAnimation(this)
+            } else {
+                frameLoopActive = false
             }
         }
     }
 
+    /**
+     * Immediately wakes the pill to full opacity on any touch/drag/activation and
+     * re-arms the 10-second idle fade timer when idle.
+     */
+    fun notifyInteraction(rearmIdleDim: Boolean = false) {
+        removeCallbacks(idleDimRunnable)
+        if (idleOpacitySpring.target < 0.99f || idleOpacitySpring.value < 0.99f) {
+            idleOpacitySpring.target = 1f
+            ensureFrameLoopRunning()
+        }
+        if (rearmIdleDim) {
+            scheduleIdleDimIfIdle()
+        }
+    }
+
+    private fun scheduleIdleDimIfIdle() {
+        removeCallbacks(idleDimRunnable)
+        if (isAttachedToWindow &&
+            displayMode == DisplayMode.COMPACT_ORB &&
+            dictationState is DictationState.Idle &&
+            !isHoldingForOrbit
+        ) {
+            postDelayed(idleDimRunnable, IDLE_DIM_DELAY_MS)
+        }
+    }
+
     fun setPressedFeedback(pressed: Boolean, longHoldMs: Long = 300L, showChargeRing: Boolean = true) {
-        orbScaleSpring.target = if (pressed) 0.88f else 1f
+        notifyInteraction(rearmIdleDim = !pressed)
+        orbScaleSpring.target = if (pressed) 0.90f else 1f
         if (!pressed) {
-            orbScaleSpring.impulse(2.8f)
+            orbScaleSpring.impulse(2.4f)
             isHoldingForOrbit = false
             holdChargeSpring.target = 0f
         } else {
@@ -293,15 +317,17 @@ class RadialOrbitView(context: Context) : View(context) {
 
         when (mode) {
             DisplayMode.COMPACT_ORB -> {
-                orbScaleSpring.snapTo(0.86f)
+                orbScaleSpring.snapTo(0.88f)
                 orbScaleSpring.target = 1f
-                orbScaleSpring.impulse(3.0f)
+                orbScaleSpring.impulse(2.5f)
                 satBloomSprings.forEach { it.snapTo(0f) }
                 hoveredStyle = null
+                scheduleIdleDimIfIdle()
             }
             DisplayMode.ORBIT_MENU -> {
+                notifyInteraction(rearmIdleDim = false)
                 orbitOpenedAtMs = SystemClock.uptimeMillis()
-                orbScaleSpring.target = 1.05f
+                orbScaleSpring.target = 1.04f
                 satBloomSprings.forEach {
                     it.snapTo(0f)
                     it.target = 0f
@@ -319,26 +345,44 @@ class RadialOrbitView(context: Context) : View(context) {
         val prev = dictationState
         dictationState = state
 
+        val wasActive = prev is DictationState.Connecting ||
+            prev is DictationState.Listening ||
+            prev is DictationState.Processing
         val isActive = state is DictationState.Connecting ||
             state is DictationState.Listening ||
             state is DictationState.Processing
+
+        if (isActive && !wasActive) {
+            // Start cleanly on inhale from 0s every time dictation activates!
+            breathElapsedSec = 0f
+            notifyInteraction(rearmIdleDim = false)
+        }
+
         listenIntensitySpring.target = if (isActive) 1f else 0f
 
         when (state) {
-            is DictationState.Listening -> voiceEnergySpring.target = max(0.16f, state.amplitude)
-            is DictationState.Connecting -> voiceEnergySpring.target = 0.25f
-            is DictationState.Processing -> voiceEnergySpring.target = 0.45f
+            is DictationState.Listening -> {
+                voiceGlowSpring.target = max(0f, state.amplitude)
+            }
+            is DictationState.Connecting -> {
+                voiceGlowSpring.target = 0.15f
+            }
+            is DictationState.Processing -> {
+                voiceGlowSpring.target = 0.30f
+            }
             is DictationState.Feedback -> {
-                voiceEnergySpring.target = 0f
+                notifyInteraction(rearmIdleDim = false)
+                voiceGlowSpring.target = 0f
                 if (prev !is DictationState.Feedback) {
                     checkDrawSpring.snapTo(0f)
                     checkDrawSpring.target = 1f
-                    orbScaleSpring.impulse(2.6f)
+                    orbScaleSpring.impulse(2.2f)
                 }
             }
             DictationState.Idle -> {
-                voiceEnergySpring.target = 0f
+                voiceGlowSpring.target = 0f
                 checkDrawSpring.snapTo(0f)
+                scheduleIdleDimIfIdle()
             }
         }
         ensureFrameLoopRunning()
@@ -347,10 +391,14 @@ class RadialOrbitView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         lastFrameMs = 0L
+        idleOpacitySpring.snapTo(1f)
+        alpha = 1f
+        scheduleIdleDimIfIdle()
         ensureFrameLoopRunning()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(idleDimRunnable)
         frameLoopActive = false
         removeCallbacks(frameRunnable)
         super.onDetachedFromWindow()
@@ -364,11 +412,36 @@ class RadialOrbitView(context: Context) : View(context) {
         }
     }
 
+    private fun needsContinuousFrames(): Boolean {
+        if (displayMode == DisplayMode.ORBIT_MENU) return true
+        if (dictationState is DictationState.Connecting ||
+            dictationState is DictationState.Listening ||
+            dictationState is DictationState.Processing
+        ) {
+            return true
+        }
+        if (isHoldingForOrbit) return true
+        return !orbScaleSpring.isSettled ||
+            !listenIntensitySpring.isSettled ||
+            !voiceGlowSpring.isSettled ||
+            !idleOpacitySpring.isSettled ||
+            !holdChargeSpring.isSettled ||
+            !checkDrawSpring.isSettled
+    }
+
     private fun stepPhysics(nowMs: Long, dt: Float) {
         orbScaleSpring.step(dt)
         listenIntensitySpring.step(dt)
-        voiceEnergySpring.step(dt)
+        voiceGlowSpring.step(dt)
+        idleOpacitySpring.step(dt)
         checkDrawSpring.step(dt)
+
+        val isActive = dictationState is DictationState.Connecting ||
+            dictationState is DictationState.Listening ||
+            dictationState is DictationState.Processing
+        if (isActive || listenIntensitySpring.value > 0.02f) {
+            breathElapsedSec += dt
+        }
 
         if (isHoldingForOrbit && displayMode == DisplayMode.COMPACT_ORB) {
             val rawProgress = ((nowMs - holdStartedAtMs).toFloat() / holdDurationMs.toFloat()).coerceIn(0f, 1f)
@@ -377,6 +450,7 @@ class RadialOrbitView(context: Context) : View(context) {
         holdChargeSpring.step(dt)
 
         if (displayMode == DisplayMode.ORBIT_MENU) {
+            satAnimSec += dt
             tooltipSpring.step(dt)
             val elapsed = nowMs - orbitOpenedAtMs
             val fx = fingerLocalX
@@ -425,22 +499,21 @@ class RadialOrbitView(context: Context) : View(context) {
         if (cachedCenterX == cx && cachedCenterY == cy && cachedOrbBodyShader != null) return
         cachedCenterX = cx
         cachedCenterY = cy
-        val r = micRadiusPx
-
-        // Authentic Gemini Live palette: predominantly luminous Gemini Blue gliding smoothly into Indigo-Purple
         val rx = pillHalfWidthPx
         val ry = pillHalfHeightPx
+
+        // Untouched Gemini Live Blue-dominant gradient with subtle Indigo-Purple accent
         cachedOrbBodyShader = LinearGradient(
             cx - rx,
             cy - ry,
             cx + rx,
             cy + ry,
             intArrayOf(
-                Color.parseColor("#1A73E8"), // Deep Google Gemini Blue
-                Color.parseColor("#4285F4"), // Vibrant Gemini Blue (dominant)
-                Color.parseColor("#38BDF8"), // Luminous Sky-Blue highlight
-                Color.parseColor("#6366F1"), // Soft Gemini Indigo
-                Color.parseColor("#7C3AED"), // Subtle Purple accent
+                Color.parseColor("#1A73E8"),
+                Color.parseColor("#4285F4"),
+                Color.parseColor("#38BDF8"),
+                Color.parseColor("#6366F1"),
+                Color.parseColor("#7C3AED"),
                 Color.parseColor("#1A73E8")
             ),
             floatArrayOf(0f, 0.28f, 0.52f, 0.74f, 0.90f, 1f),
@@ -479,19 +552,16 @@ class RadialOrbitView(context: Context) : View(context) {
             cx,
             cy,
             intArrayOf(
-                Color.argb(190, 26, 115, 232), // Google Blue
-                Color.argb(195, 66, 133, 244), // Gemini Blue
-                Color.argb(185, 56, 189, 248), // Bright Blue-Cyan glow
-                Color.argb(175, 124, 58, 237), // Subtle Purple accent
+                Color.argb(190, 26, 115, 232),
+                Color.argb(195, 66, 133, 244),
+                Color.argb(185, 56, 189, 248),
+                Color.argb(175, 124, 58, 237),
                 Color.argb(190, 26, 115, 232)
             ),
             null
         )
     }
 
-    /**
-     * Multi-pass feathered pill shadow (zero per-frame allocations) giving crisp fine 3D elevation.
-     */
     private fun drawFinePillShadow(
         canvas: Canvas,
         cx: Float,
@@ -500,12 +570,11 @@ class RadialOrbitView(context: Context) : View(context) {
         halfH: Float,
         elevated: Boolean
     ) {
-        val baseY = cy + dp(if (elevated) 5.2f else 3.4f)
-        val extraScale = if (elevated) 1.25f else 1.0f
-        // 4 ultra-fine concentric feathered shadow layers from wide soft ambient to crisp contact shadow
-        val spreads = floatArrayOf(dp(8.5f) * extraScale, dp(5.2f) * extraScale, dp(2.8f) * extraScale, dp(1.1f))
-        val yShifts = floatArrayOf(dp(2.6f), dp(1.6f), dp(0.8f), dp(0.2f))
-        val alphas = intArrayOf(14, 22, 34, if (elevated) 56 else 48)
+        val baseY = cy + dp(if (elevated) 5.0f else 3.4f)
+        val extraScale = if (elevated) 1.22f else 1.0f
+        val spreads = floatArrayOf(dp(8.2f) * extraScale, dp(5.0f) * extraScale, dp(2.7f) * extraScale, dp(1.1f))
+        val yShifts = floatArrayOf(dp(2.5f), dp(1.5f), dp(0.8f), dp(0.2f))
+        val alphas = intArrayOf(14, 22, 34, if (elevated) 54 else 46)
 
         for (i in spreads.indices) {
             val sp = spreads[i]
@@ -560,14 +629,15 @@ class RadialOrbitView(context: Context) : View(context) {
     private fun drawGeminiOrb(canvas: Canvas, cx: Float, cy: Float, isOrbitOpen: Boolean) {
         ensureOrbShaders(cx, cy)
 
-        val activeAmt = listenIntensitySpring.value.coerceIn(0f, 1.2f)
-        val voice = voiceEnergySpring.value.coerceIn(0f, 1f)
+        val activeAmt = listenIntensitySpring.value.coerceIn(0f, 1f)
+        val voice = voiceGlowSpring.value.coerceIn(0f, 1f)
         val charge = holdChargeSpring.value.coerceIn(0f, 1f)
         val state = dictationState
 
-        val idleBreath = 1f + 0.020f * sin(animTimeSec * 2.4f)
-        val listenBreath = 1f + 0.068f * sin(animTimeSec * 4.4f) + 0.085f * voice
-        val breathScale = idleBreath + (listenBreath - idleBreath) * activeAmt.coerceAtMost(1f)
+        // Pure soothing 8-second sinusoidal breath (4.0s gentle inhale -> 4.0s gentle exhale).
+        // Completely STILL when idle (activeAmt == 0f)!
+        val breathWave = computeBreathFactor(breathElapsedSec)
+        val breathScale = 1f + (0.082f * breathWave * activeAmt)
         val scale = orbScaleSpring.value * (if (isOrbitOpen) 1f else breathScale)
         val halfW = pillHalfWidthPx * scale
         val halfH = pillHalfHeightPx * scale
@@ -578,68 +648,68 @@ class RadialOrbitView(context: Context) : View(context) {
         // 1. Fine multi-layered 3D pill elevation shadow
         drawFinePillShadow(canvas, cx, cy, halfW, halfH, elevated = isOrbitOpen || activeAmt > 0.2f)
 
-        // 2. Expanding pill-shaped Gemini Blue breathing ripples while listening
-        if (activeAmt > 0.04f && !isOrbitOpen) {
-            val phase1 = (animTimeSec * 0.85f) % 1f
-            val phase2 = (animTimeSec * 0.85f + 0.5f) % 1f
-            auraMatrix.setRotate((animTimeSec * 115f) % 360f, cx, cy)
+        // 2. Soft breathing Gemini Blue glow halo (ONLY appears when active — zero ripple rings!)
+        if (activeAmt > 0.02f) {
+            auraMatrix.setRotate((breathElapsedSec * 16f) % 360f, cx, cy)
             auraShader.setLocalMatrix(auraMatrix)
-            outerBreathRingPaint.shader = auraShader
+            glowPaint.shader = auraShader
 
-            for (phase in floatArrayOf(phase1, phase2)) {
-                val expand = dp(2f) + phase * (dp(14f) + dp(5f) * voice)
-                val rw = halfW + expand
-                val rh = halfH + expand
-                reusableRect.set(cx - rw, cy - rh, cx + rw, cy + rh)
-                val ringAlpha = ((1f - phase) * (1f - phase) * 205f * activeAmt.coerceAtMost(1f)).toInt().coerceIn(0, 255)
-                outerBreathRingPaint.alpha = ringAlpha
-                outerBreathRingPaint.strokeWidth = dp(2.6f - 1.4f * phase)
-                canvas.drawRoundRect(reusableRect, rh, rh, outerBreathRingPaint)
-            }
-            outerBreathRingPaint.alpha = 255
+            // Swells gracefully on the 4s inhale, eases in on the 4s exhale + subtle voice brightness lift
+            val outerExpand = dp(4.5f) + dp(8.5f) * breathWave + dp(2.2f) * voice
+            reusableRect.set(
+                cx - halfW - outerExpand,
+                cy - halfH - outerExpand,
+                cx + halfW + outerExpand,
+                cy + halfH + outerExpand
+            )
+            val glowAlpha = ((72f + 78f * breathWave + 55f * voice) * activeAmt).toInt().coerceIn(0, 215)
+            glowPaint.alpha = glowAlpha
+            canvas.drawRoundRect(reusableRect, halfH + outerExpand, halfH + outerExpand, glowPaint)
+
+            // Soft inner core bloom that gently brightens when speech is heard
+            val innerExpand = dp(2.0f) + dp(3.5f) * breathWave
+            reusableRect.set(
+                cx - halfW - innerExpand,
+                cy - halfH - innerExpand,
+                cx + halfW + innerExpand,
+                cy + halfH + innerExpand
+            )
+            glowPaint.alpha = ((55f + 65f * breathWave + 60f * voice) * activeAmt).toInt().coerceIn(0, 225)
+            canvas.drawRoundRect(reusableRect, halfH + innerExpand, halfH + innerExpand, glowPaint)
+            glowPaint.alpha = 255
         }
 
-        // 3. Soft breathing Gemini Blue pill glow halo
-        val auraSpeed = 48f + 110f * activeAmt
-        auraMatrix.setRotate((animTimeSec * auraSpeed) % 360f, cx, cy)
-        auraShader.setLocalMatrix(auraMatrix)
-        glowPaint.shader = auraShader
-        val glowExpand = dp(3.5f) + dp(5.5f) * activeAmt + dp(3.5f) * voice
-        reusableRect.set(cx - halfW - glowExpand, cy - halfH - glowExpand, cx + halfW + glowExpand, cy + halfH + glowExpand)
-        glowPaint.alpha = (65 + 115 * activeAmt.coerceAtMost(1f)).toInt().coerceIn(0, 195)
-        canvas.drawRoundRect(reusableRect, halfH + glowExpand, halfH + glowExpand, glowPaint)
-        glowPaint.alpha = 255
-
-        // 4. 3D Pill Body with the EXACT untouched animated Gemini Live Blue gradient fill
-        val bodySpeed = when {
-            state is DictationState.Processing -> 210f
-            state is DictationState.Listening -> 125f + 80f * voice
-            state is DictationState.Connecting -> 150f
-            isHoldingForOrbit || isOrbitOpen -> 135f
-            else -> 42f
-        }
+        // 3. 3D Pill Body with untouched Gemini Live Blue gradient fill (still when idle, slow silky glide when active)
         val bodyShader = cachedOrbBodyShader!!
         if (state is DictationState.Feedback) {
             micFillPaint.shader = null
-            micFillPaint.color = Color.parseColor(if (state.isError) "#DC2626" else "#10B981")
+            micFillPaint.color = when {
+                state.isError -> Color.parseColor("#DC2626")
+                state.message.contains("Undo", ignoreCase = true) -> Color.parseColor("#4F46E5")
+                else -> Color.parseColor("#10B981")
+            }
         } else {
-            val drift = sin(animTimeSec * (1.4f + 1.8f * activeAmt)) * halfW * 0.38f
-            bodyMatrix.setRotate((animTimeSec * bodySpeed) % 360f, cx, cy)
-            bodyMatrix.postTranslate(drift, -drift * 0.35f)
-            bodyShader.setLocalMatrix(bodyMatrix)
+            if (activeAmt > 0.02f) {
+                val slowDrift = (breathWave - 0.5f) * halfW * 0.55f * activeAmt
+                bodyMatrix.setRotate((breathElapsedSec * 18f) % 360f, cx, cy)
+                bodyMatrix.postTranslate(slowDrift, -slowDrift * 0.25f)
+                bodyShader.setLocalMatrix(bodyMatrix)
+            } else {
+                bodyMatrix.reset()
+                bodyShader.setLocalMatrix(bodyMatrix)
+            }
             micFillPaint.shader = bodyShader
         }
         pillRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
 
-        // 5. 3D Sculpted Pill Depth: top glass-cushion specular + bottom 3D curvature shade (no white outline!)
+        // 4. 3D Sculpted Pill Depth: bottom curvature shade + top glass cushion bevel
         canvas.save()
         canvas.scale(scale, scale, cx, cy)
         reusableRect.set(cx - pillHalfWidthPx, cy - pillHalfHeightPx, cx + pillHalfWidthPx, cy + pillHalfHeightPx)
         pillBevelPaint.shader = cachedBottomShadeShader
         canvas.drawRoundRect(reusableRect, pillHalfHeightPx, pillHalfHeightPx, pillBevelPaint)
 
-        // Inset top specular cushion for unmistakable glossy 3D pill volume
         val insetX = dp(2.4f)
         val insetY = dp(1.2f)
         reusableRect.set(
@@ -652,17 +722,17 @@ class RadialOrbitView(context: Context) : View(context) {
         canvas.drawRoundRect(reusableRect, pillHalfHeightPx * 0.72f, pillHalfHeightPx * 0.72f, pillBevelPaint)
         canvas.restore()
 
-        // Subtle animated Gemini Blue charge outline ONLY while holding to open the 5-button orbit
+        // Subtle hold charge glow ONLY during the 0..300ms hold before opening the 5-button orbit
         if (charge > 0.04f && !isOrbitOpen) {
             val pad = dp(2.4f)
             reusableRect.set(cx - halfW - pad, cy - halfH - pad, cx + halfW + pad, cy + halfH + pad)
             chargeArcPaint.shader = auraShader
-            chargeArcPaint.alpha = (220 * charge).toInt().coerceIn(0, 220)
+            chargeArcPaint.alpha = (210 * charge).toInt().coerceIn(0, 210)
             canvas.drawRoundRect(reusableRect, cornerR + pad, cornerR + pad, chargeArcPaint)
             chargeArcPaint.alpha = 255
         }
 
-        // 6. Center Glyph: Feedback checkmark / error OR crisp 3D-lifted Nano Banana VoiceFlow emblem
+        // 5. Center Emblem: calm, steady (ZERO wobble!), scaling smoothly with the 4s/4s breath
         if (state is DictationState.Feedback) {
             if (!state.isError) {
                 val p = checkDrawSpring.value.coerceIn(0f, 1f)
@@ -688,22 +758,12 @@ class RadialOrbitView(context: Context) : View(context) {
             }
         } else {
             canvas.save()
-            val emblemTilt = when {
-                isOrbitOpen -> 3.5f * sin(animTimeSec * 2.8f)
-                state is DictationState.Processing -> 8f * sin(animTimeSec * 5.2f)
-                state is DictationState.Listening -> 4.5f * sin(animTimeSec * 3.8f)
-                else -> charge * 12f + 1.5f * sin(animTimeSec * 1.8f)
-            }
-            val emblemPulse = scale * (1f + 0.042f * sin(animTimeSec * 3.4f) + 0.11f * voice)
             canvas.translate(cx, cy)
-            canvas.rotate(emblemTilt)
-            canvas.scale(emblemPulse, emblemPulse)
+            canvas.scale(scale, scale)
 
             val bmp = emblemBitmap
             if (bmp != null) {
-                // Square 256x256 bitmap containing the 2:1 emblem -> 46dp draw box renders crisp ~39dp x 20dp emblem
                 val half = dp(23f)
-                // Fine soft inner drop shadow behind the white emblem for crisp 3D pop
                 reusableRect.set(-half, -half + dp(1.4f), half, half + dp(1.4f))
                 canvas.drawBitmap(bmp, null, reusableRect, emblemShadowPaint)
                 reusableRect.set(-half, -half, half, half)
@@ -731,7 +791,6 @@ class RadialOrbitView(context: Context) : View(context) {
         val cx = localMicCenterX
         val cy = localMicCenterY
 
-        // NO guiding lines & NO track ring — pure floating animated Google-color icon orbs with soft shadows!
         for (i in localSatellites.indices.take(5)) {
             val sat = localSatellites[i]
             val bloom = satBloomSprings[i].value.coerceIn(0f, 1.35f)
@@ -742,22 +801,18 @@ class RadialOrbitView(context: Context) : View(context) {
             val isHovered = hoveredStyle == sat.style
             val radius = satelliteRadiusPx * satScaleSprings[i].value * bloom.coerceAtMost(1f)
 
-            // Soft floating elevation shadow beneath each Google-color satellite
             drawSoftShadow(canvas, sx, sy, radius, elevated = isHovered)
 
-            // Animated rotating/drifting Google-brand gradient background fill (borderless!)
             val shader = googleSatShaders[i % googleSatShaders.size]
-            val angle = (animTimeSec * (58f + i * 11f) + i * 40f) % 360f
+            val angle = (satAnimSec * (44f + i * 8f) + i * 40f) % 360f
             satShaderMatrix.setRotate(angle)
             satShaderMatrix.postTranslate(sx, sy)
             shader.setLocalMatrix(satShaderMatrix)
             satFillPaint.shader = shader
             canvas.drawCircle(sx, sy, radius, satFillPaint)
 
-            // Subtle glossy top-left specular highlight (zero per-frame allocation)
             drawGlassSpecular(canvas, sx, sy, radius)
 
-            // Centered bold white modern icon ONLY (zero text labels inside the circle!)
             val glyphScale = satScaleSprings[i].value.coerceIn(0.92f, 1.24f) * bloom.coerceAtMost(1f)
             canvas.save()
             canvas.scale(glyphScale, glyphScale, sx, sy)
@@ -765,10 +820,8 @@ class RadialOrbitView(context: Context) : View(context) {
             canvas.restore()
         }
 
-        // Main Gemini Live orb on top
         drawGeminiOrb(canvas, cx, cy, isOrbitOpen = true)
 
-        // Subtle hover tooltip pill ONLY when finger slides onto an icon
         val activeHover = hoveredStyle
         val tipP = tooltipSpring.value.coerceIn(0f, 1.2f)
         if (activeHover != null && tipP > 0.05f) {
@@ -801,7 +854,6 @@ class RadialOrbitView(context: Context) : View(context) {
         satGlyphPaint.style = Paint.Style.STROKE
         when (style) {
             RefinementStyle.POLISH -> {
-                // Crisp dual sparkle (modern Polish / Enhance icon)
                 buildStarPathInto(polishPath, cx - dp(1.2f), cy + dp(0.8f), dp(7.6f))
                 satGlyphPaint.style = Paint.Style.FILL
                 canvas.drawPath(polishPath, satGlyphPaint)
@@ -809,7 +861,6 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawPath(polishPath, satGlyphPaint)
             }
             RefinementStyle.PROFESSIONAL -> {
-                // Clean rounded briefcase
                 reusableRect.set(cx - dp(7.2f), cy - dp(3.8f), cx + dp(7.2f), cy + dp(5.8f))
                 canvas.drawRoundRect(reusableRect, dp(2.2f), dp(2.2f), satGlyphPaint)
                 reusableRect.set(cx - dp(3.0f), cy - dp(6.8f), cx + dp(3.0f), cy - dp(3.8f))
@@ -817,7 +868,6 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawLine(cx - dp(7.0f), cy + dp(0.6f), cx + dp(7.0f), cy + dp(0.6f), satGlyphPaint)
             }
             RefinementStyle.CASUAL -> {
-                // Sleek rounded chat bubble with smile curve
                 reusableRect.set(cx - dp(7.5f), cy - dp(6.2f), cx + dp(7.5f), cy + dp(4.6f))
                 canvas.drawRoundRect(reusableRect, dp(4.8f), dp(4.8f), satGlyphPaint)
                 canvas.drawLine(cx - dp(2.5f), cy + dp(4.6f), cx - dp(5.2f), cy + dp(7.6f), satGlyphPaint)
@@ -825,14 +875,12 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawArc(reusableRect, 15f, 150f, false, satGlyphPaint)
             }
             RefinementStyle.COMPACT -> {
-                // Crisp inward-pointing minimize/compress chevrons
                 canvas.drawLine(cx - dp(7.4f), cy - dp(4.2f), cx - dp(2.2f), cy, satGlyphPaint)
                 canvas.drawLine(cx - dp(7.4f), cy + dp(4.2f), cx - dp(2.2f), cy, satGlyphPaint)
                 canvas.drawLine(cx + dp(7.4f), cy - dp(4.2f), cx + dp(2.2f), cy, satGlyphPaint)
                 canvas.drawLine(cx + dp(7.4f), cy + dp(4.2f), cx + dp(2.2f), cy, satGlyphPaint)
             }
             RefinementStyle.ELABORATE -> {
-                // Crisp outward-expanding lines / plus-detail bars
                 canvas.drawLine(cx - dp(7.2f), cy - dp(5.0f), cx + dp(7.2f), cy - dp(5.0f), satGlyphPaint)
                 canvas.drawLine(cx - dp(7.2f), cy, cx + dp(7.2f), cy, satGlyphPaint)
                 canvas.drawLine(cx - dp(7.2f), cy + dp(5.0f), cx + dp(1.5f), cy + dp(5.0f), satGlyphPaint)
@@ -840,6 +888,21 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawLine(cx + dp(2.8f), cy + dp(5.0f), cx + dp(7.6f), cy + dp(5.0f), satGlyphPaint)
             }
             RefinementStyle.NONE -> Unit
+        }
+    }
+
+    companion object {
+        const val BREATH_CYCLE_SEC = 8.0f // 4s smooth inhale + 4s smooth exhale
+        const val IDLE_DIM_DELAY_MS = 10_000L
+        const val IDLE_TRANSLUCENT_ALPHA = 0.34f
+
+        /**
+         * Pure JVM-testable 8-second sinusoidal breath curve:
+         * 0.0 at t=0s -> 1.0 peak inhale at t=4.0s -> 0.0 calm exhale at t=8.0s.
+         */
+        fun computeBreathFactor(elapsedSeconds: Float): Float {
+            return ((1.0 - cos(2.0 * PI * (elapsedSeconds / BREATH_CYCLE_SEC))) * 0.5).toFloat()
+                .coerceIn(0f, 1f)
         }
     }
 }

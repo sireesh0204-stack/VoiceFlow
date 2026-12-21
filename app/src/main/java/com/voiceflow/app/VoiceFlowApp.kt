@@ -1,6 +1,7 @@
 package com.voiceflow.app
 
 import android.app.Application
+import com.voiceflow.app.data.DictationHistoryStore
 import com.voiceflow.app.data.SecureKeyStore
 import com.voiceflow.app.data.VoiceFlowSettings
 import okhttp3.OkHttpClient
@@ -14,6 +15,9 @@ class VoiceFlowApp : Application() {
     lateinit var settings: VoiceFlowSettings
         private set
 
+    lateinit var history: DictationHistoryStore
+        private set
+
     lateinit var httpClient: OkHttpClient
         private set
 
@@ -22,6 +26,7 @@ class VoiceFlowApp : Application() {
         instance = this
         keyStore = SecureKeyStore(this)
         settings = VoiceFlowSettings(this)
+        history = DictationHistoryStore(this)
         httpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)

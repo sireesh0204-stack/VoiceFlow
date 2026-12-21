@@ -40,6 +40,7 @@ class FloatingOverlayManager(
     private val onTapStopDictation: (RefinementStyle?) -> Unit,
     private val onTapCancelDictation: () -> Unit,
     private val onOrbitStyleSelected: (RefinementStyle) -> Unit,
+    private val onDoubleTapUndo: () -> Unit,
     private val onKillFloatingButton: () -> Unit,
     private val hasExistingFieldText: () -> Boolean
 ) {
@@ -78,9 +79,11 @@ class FloatingOverlayManager(
     private var isDragging = false
     private var orbitTriggeredDuringGesture = false
     private var lastHoveredStyle: RefinementStyle? = null
+    private var pendingSingleTapRunnable: Runnable? = null
 
     private val longPressRunnable = Runnable {
         if (isDragging) return@Runnable
+        cancelPendingSingleTap()
         when (currentDictationState) {
             is DictationState.Idle,
             is DictationState.Connecting,
@@ -128,6 +131,7 @@ class FloatingOverlayManager(
 
     fun hide() {
         mainHandler.removeCallbacks(longPressRunnable)
+        cancelPendingSingleTap()
         snapAnimator?.cancel()
         hideDismissTarget()
         isOrbitPinnedOpen = false
@@ -369,6 +373,7 @@ class FloatingOverlayManager(
                         val dy = event.rawY - downRawY
                         if (!isDragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
                             isDragging = true
+                            cancelPendingSingleTap()
                             view.cancelHoldCharge()
                             mainHandler.removeCallbacks(longPressRunnable)
                             showDismissTarget(view)
@@ -431,6 +436,7 @@ class FloatingOverlayManager(
                     }
                     MotionEvent.ACTION_CANCEL -> {
                         mainHandler.removeCallbacks(longPressRunnable)
+                        cancelPendingSingleTap()
                         view.setPressedFeedback(pressed = false)
                         hideDismissTarget()
                         isDragging = false
@@ -445,12 +451,48 @@ class FloatingOverlayManager(
     private fun handleShortTap(view: RadialOrbitView) {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         when (currentDictationState) {
-            is DictationState.Idle -> onTapStartDictation(RefinementStyle.NONE)
+            is DictationState.Idle,
+            is DictationState.Feedback -> {
+                if (DictationBus.isUndoWindowActive()) {
+                    if (pendingSingleTapRunnable != null) {
+                        // Second tap within 220ms inside the 6-second post-rewrite window -> Undo!
+                        cancelPendingSingleTap()
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        onDoubleTapUndo()
+                        return
+                    }
+                    val stateAtTap = currentDictationState
+                    val singleTapAction = Runnable {
+                        pendingSingleTapRunnable = null
+                        if (stateAtTap is DictationState.Feedback) {
+                            DictationBus.dismissFeedbackNow()
+                        } else if (currentDictationState is DictationState.Idle) {
+                            onTapStartDictation(RefinementStyle.NONE)
+                        }
+                    }
+                    pendingSingleTapRunnable = singleTapAction
+                    mainHandler.postDelayed(singleTapAction, DOUBLE_TAP_WINDOW_MS)
+                } else {
+                    // Outside the 6-second post-rewrite undo window -> immediate 0ms response
+                    if (currentDictationState is DictationState.Feedback) {
+                        DictationBus.dismissFeedbackNow()
+                    } else {
+                        onTapStartDictation(RefinementStyle.NONE)
+                    }
+                }
+            }
             is DictationState.Connecting,
-            is DictationState.Listening -> onTapStopDictation(null)
-            is DictationState.Feedback -> DictationBus.dismissFeedbackNow()
+            is DictationState.Listening -> {
+                cancelPendingSingleTap()
+                onTapStopDictation(null)
+            }
             is DictationState.Processing -> Unit
         }
+    }
+
+    private fun cancelPendingSingleTap() {
+        pendingSingleTapRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSingleTapRunnable = null
     }
 
     private fun hitTestOrbit(view: RadialOrbitView, rawX: Float, rawY: Float): RefinementStyle? {
@@ -562,5 +604,6 @@ class FloatingOverlayManager(
 
     companion object {
         private const val LONG_PRESS_ORBIT_MS = 300L
+        private const val DOUBLE_TAP_WINDOW_MS = 220L
     }
 }
