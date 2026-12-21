@@ -5,3 +5,4 @@
 - `1f6e204` | Prismatic Smoked Graphite glass UI, 4s/4s breath + 10s fade, 6s undo, history, QS tile, gemini-helium default | gate: pass | review: skipped (personal test on primary phone)
 - `3778183` | 120Hz smoothness: Choreographer VSYNC, A11y IPC coalescing, zero-alloc overlay & Compose shader cache | gate: pass | review: skipped (personal test on primary phone)
 - `165bef1` | Panel/overlay clipping fixes + default-first model dropdowns | gate: pass | review: skipped (personal test on primary phone)
+- `d1f5c1e` | Session-only x-dismiss, multi-app switching fix, searchable transcribe/flash dropdowns, instant 0ms mic stop & zero checkmark | gate: pass | review: skipped (personal test on primary phone)
