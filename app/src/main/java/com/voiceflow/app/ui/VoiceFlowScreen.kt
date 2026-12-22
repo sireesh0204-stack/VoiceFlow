@@ -57,6 +57,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -64,15 +65,21 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PanToolAlt
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarHalf
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Timelapse
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -81,11 +88,14 @@ import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -132,17 +142,29 @@ import com.voiceflow.app.data.ApiProviderProfile
 import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.DiscoveredModel
 import com.voiceflow.app.data.HistoryEntry
+import com.voiceflow.app.data.LocalModelCatalog
+import com.voiceflow.app.data.LocalModelSpec
+import com.voiceflow.app.data.ModelPricingCatalog
 import com.voiceflow.app.data.OrbitExistingTextBehavior
 import com.voiceflow.app.data.ProviderPreset
 import com.voiceflow.app.data.RefinementStyle
+import com.voiceflow.app.data.ThinkingEffort
 import com.voiceflow.app.data.TranscriptionMode
+import com.voiceflow.app.data.UsageSnapshot
+import com.voiceflow.app.data.UsageStatsReducer
+import com.voiceflow.app.data.UsageTimeFilter
 import com.voiceflow.app.data.VoiceFlowSettings
 import com.voiceflow.app.live.GeminiLiveProtocol
 import com.voiceflow.app.live.GeminiLiveTranscribeEngine
+import com.voiceflow.app.local.LocalDownloadState
 import com.voiceflow.app.provider.ModelClassifier
 import com.voiceflow.app.provider.ModelDiscoveryService
+import com.voiceflow.app.provider.PhraseRewriteService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -154,6 +176,7 @@ private enum class VoiceFlowTab(
 ) {
     HOME("Home", Icons.Rounded.Home),
     MODELS("Models", Icons.Rounded.Hub),
+    USAGE("Usage", Icons.Rounded.BarChart),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
@@ -170,6 +193,8 @@ fun VoiceFlowScreen(
     val context = LocalContext.current
     val config by app.settings.config.collectAsState()
     val historyEntries by app.history.entries.collectAsState()
+    val usageRecords by app.usageStats.records.collectAsState()
+    val localDownloadStates by app.localModels.states.collectAsState()
     val scope = rememberCoroutineScope()
     val discoveryService = remember { ModelDiscoveryService(app.httpClient) }
 
@@ -205,7 +230,13 @@ fun VoiceFlowScreen(
 
     val homeScrollState = rememberScrollState()
     val modelsScrollState = rememberScrollState()
+    val usageScrollState = rememberScrollState()
     val settingsScrollState = rememberScrollState()
+    var usageFilter by remember { mutableStateOf(UsageTimeFilter.ALL_TIME) }
+    var fxRateInput by remember(config.usdToInrRate) {
+        mutableStateOf(String.format(Locale.US, "%.2f", config.usdToInrRate).trimEnd('0').trimEnd('.'))
+    }
+    var showResetUsageDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusBanner) {
         val current = statusBanner ?: return@LaunchedEffect
@@ -222,8 +253,15 @@ fun VoiceFlowScreen(
         }
     }
 
+    var expandedVoiceProviderId by remember { mutableStateOf<String?>(config.activeVoiceProviderId) }
+    var expandedRewriteProviderId by remember { mutableStateOf<String?>(config.activeRewriteProviderId) }
     val activeVoiceProvider = config.activeVoiceProvider()
-    val activeVoiceHasKey = activeVoiceProvider?.let { providerHasKeyMap[it.id] == true } == true
+    val activeVoiceHasKey = when {
+        activeVoiceProvider == null -> false
+        activeVoiceProvider.type == ApiProviderType.LOCAL_ON_DEVICE ->
+            localDownloadStates[config.activeVoiceModelId] is LocalDownloadState.Downloaded
+        else -> providerHasKeyMap[activeVoiceProvider.id] == true
+    }
     val isFullyReady = permissions.allCoreGranted && activeVoiceHasKey
     val voiceTransportBadge = config.activeVoiceModel()?.voiceTransport?.badge ?: "Live WS"
 
@@ -372,6 +410,7 @@ fun VoiceFlowScreen(
                 val tabScroll = when (tab) {
                     VoiceFlowTab.HOME -> homeScrollState
                     VoiceFlowTab.MODELS -> modelsScrollState
+                    VoiceFlowTab.USAGE -> usageScrollState
                     VoiceFlowTab.SETTINGS -> settingsScrollState
                 }
                 Column(
@@ -411,6 +450,13 @@ fun VoiceFlowScreen(
                                     label = "Voice model",
                                     icon = Icons.Rounded.GraphicEq,
                                     modelId = config.activeVoiceModelId.ifBlank { "Not set" },
+                                    priceBadge = if (config.activeVoiceModelId.isNotBlank()) {
+                                        ModelPricingCatalog.formatGlanceBadge(
+                                            modelId = config.activeVoiceModelId,
+                                            usdToInrRate = config.usdToInrRate,
+                                            isVoiceModel = true
+                                        )
+                                    } else null,
                                     modifier = Modifier.weight(1f),
                                     onClick = { selectedTab = VoiceFlowTab.MODELS }
                                 )
@@ -418,6 +464,13 @@ fun VoiceFlowScreen(
                                     label = "Rewrite model",
                                     icon = Icons.Rounded.AutoFixHigh,
                                     modelId = config.activeRewriteModelId.ifBlank { "Not set" },
+                                    priceBadge = if (config.activeRewriteModelId.isNotBlank()) {
+                                        ModelPricingCatalog.formatGlanceBadge(
+                                            modelId = config.activeRewriteModelId,
+                                            usdToInrRate = config.usdToInrRate,
+                                            isVoiceModel = false
+                                        )
+                                    } else null,
                                     modifier = Modifier.weight(1f),
                                     onClick = { selectedTab = VoiceFlowTab.MODELS }
                                 )
@@ -569,7 +622,64 @@ fun VoiceFlowScreen(
                         }
 
                         VoiceFlowTab.MODELS -> {
-                            // API Connections Card
+                            val voiceProviders = remember(config.providers) {
+                                config.providers.filter { p ->
+                                    p.type == ApiProviderType.LOCAL_ON_DEVICE ||
+                                        p.voiceModels.isNotEmpty() ||
+                                        !ApiProviderProfile.isBuiltInId(p.id)
+                                }
+                            }
+                            val rewriteProviders = remember(config.providers) {
+                                config.providers.filter { p ->
+                                    p.type == ApiProviderType.LOCAL_ON_DEVICE ||
+                                        p.rewriteModels.isNotEmpty() ||
+                                        !ApiProviderProfile.isBuiltInId(p.id)
+                                }
+                            }
+
+                            val saveAndFetchKey: (ApiProviderProfile, String, Boolean) -> Unit = { profile, rawKey, forVoice ->
+                                val trimmedKey = rawKey.trim()
+                                if (trimmedKey.isNotEmpty()) {
+                                    app.keyStore.saveApiKey(profile.id, trimmedKey)
+                                    keyVersion++
+                                }
+                                val keyToUse = trimmedKey.ifEmpty { app.keyStore.getApiKey(profile.id).orEmpty() }
+                                if (keyToUse.isBlank()) {
+                                    statusBanner = "Enter an API key for ${profile.name} first." to true
+                                } else {
+                                    busyProviderId = profile.id
+                                    scope.launch {
+                                        val result = discoveryService.discoverModels(profile, keyToUse)
+                                        busyProviderId = null
+                                        result.onSuccess { discovered ->
+                                            val mergedVoice = discovered.voiceModels.ifEmpty { profile.voiceModels }
+                                            val mergedRewrite = discovered.rewriteModels.ifEmpty { profile.rewriteModels }
+                                            val updated = profile.copy(
+                                                voiceModels = mergedVoice,
+                                                rewriteModels = mergedRewrite,
+                                                allModels = discovered.allModels.ifEmpty { profile.allModels },
+                                                lastFetchedEpochMs = System.currentTimeMillis()
+                                            )
+                                            app.settings.upsertProvider(updated, selectAsActive = false)
+                                            if (forVoice && mergedVoice.isNotEmpty() &&
+                                                (config.activeVoiceProviderId != profile.id || mergedVoice.none { it.id == config.activeVoiceModelId })
+                                            ) {
+                                                app.settings.selectActiveVoiceModel(profile.id, mergedVoice.first().id)
+                                            }
+                                            if (!forVoice && mergedRewrite.isNotEmpty() &&
+                                                (config.activeRewriteProviderId != profile.id || mergedRewrite.none { it.id == config.activeRewriteModelId })
+                                            ) {
+                                                app.settings.selectActiveRewriteModel(profile.id, mergedRewrite.first().id)
+                                            }
+                                            statusBanner = "${profile.name}: Key saved · ${mergedVoice.size} voice & ${mergedRewrite.size} rewrite models ready." to false
+                                        }.onFailure { err ->
+                                            statusBanner = "${profile.name}: ${err.message}" to true
+                                        }
+                                    }
+                                }
+                            }
+
+                            // SECTION 1: Live Transcribe Providers (Expandable Accordion)
                             SmokedGlassSurface(
                                 cornerRadius = VoiceFlowTokens.RadiusXl,
                                 contentPadding = 16.dp
@@ -579,321 +689,405 @@ fun VoiceFlowScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "API Connections",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = VoiceFlowTokens.OnSurface
-                                    )
-                                    Button(
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Live Transcribe Providers",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = VoiceFlowTokens.OnSurface
+                                        )
+                                        Text(
+                                            text = "Tap a provider to set its API key or download a free local model",
+                                            fontSize = 11.sp,
+                                            color = VoiceFlowTokens.SilverMuted
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    OutlinedButton(
                                         onClick = { showAddProviderDialog = true },
                                         shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = VoiceFlowTokens.GeminiBlueDeep,
-                                            contentColor = Color.White
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Add API", style = MaterialTheme.typography.labelSmall)
+                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp), tint = VoiceFlowTokens.PrimaryLightBlue)
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("Custom", fontSize = 11.sp, color = VoiceFlowTokens.PrimaryLightBlue)
                                     }
                                 }
+
                                 Spacer(Modifier.height(12.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    config.providers.forEach { profile ->
+                                    voiceProviders.forEach { profile ->
+                                        val isActive = config.activeVoiceProviderId == profile.id
+                                        val isExpanded = expandedVoiceProviderId == profile.id
+                                        val isLocal = profile.type == ApiProviderType.LOCAL_ON_DEVICE
                                         val hasKey = providerHasKeyMap[profile.id] == true
                                         val isBusy = busyProviderId == profile.id
-                                        ProviderProfileCard(
+
+                                        ProviderAccordionCard(
                                             profile = profile,
+                                            isActive = isActive,
+                                            isExpanded = isExpanded,
                                             hasKey = hasKey,
                                             isBusy = isBusy,
-                                            canDelete = config.providers.size > 1,
-                                            onEdit = { editingProvider = profile },
+                                            subtitle = if (isLocal) {
+                                                val dlCount = LocalModelCatalog.VOICE_MODELS.count {
+                                                    localDownloadStates[it.id] is LocalDownloadState.Downloaded
+                                                }
+                                                "Free ₹0 · Offline ($dlCount/${LocalModelCatalog.VOICE_MODELS.size} downloaded)"
+                                            } else {
+                                                "${profile.voiceModels.size} transcribe models"
+                                            },
+                                            canDelete = !ApiProviderProfile.isBuiltInId(profile.id),
+                                            onToggleExpand = {
+                                                expandedVoiceProviderId = if (isExpanded) null else profile.id
+                                                if (!isActive) {
+                                                    val firstModel = if (isLocal) {
+                                                        LocalModelCatalog.VOICE_MODELS.firstOrNull {
+                                                            localDownloadStates[it.id] is LocalDownloadState.Downloaded
+                                                        }?.id ?: LocalModelCatalog.VOICE_MODELS.first().id
+                                                    } else {
+                                                        profile.voiceModels.firstOrNull()?.id ?: config.activeVoiceModelId
+                                                    }
+                                                    app.settings.selectActiveVoiceModel(profile.id, firstModel)
+                                                }
+                                            },
                                             onDelete = {
                                                 app.keyStore.removeApiKey(profile.id)
                                                 keyVersion++
                                                 app.settings.removeProvider(profile.id)
-                                            },
-                                            onFetchModels = {
-                                                val key = app.keyStore.getApiKey(profile.id).orEmpty()
-                                                if (key.isBlank()) {
-                                                    editingProvider = profile
-                                                    statusBanner = "Enter an API key for ${profile.name} first." to true
-                                                } else {
-                                                    busyProviderId = profile.id
-                                                    scope.launch {
-                                                        val result = discoveryService.discoverModels(profile, key)
-                                                        busyProviderId = null
-                                                        result.onSuccess { discovered ->
-                                                            val updated = profile.copy(
-                                                                voiceModels = discovered.voiceModels,
-                                                                rewriteModels = discovered.rewriteModels,
-                                                                allModels = discovered.allModels,
-                                                                lastFetchedEpochMs = System.currentTimeMillis()
-                                                            )
-                                                            app.settings.upsertProvider(updated, selectAsActive = false)
-                                                            statusBanner = "${profile.name}: ${discovered.voiceModels.size} voice & ${discovered.rewriteModels.size} rewrite models extracted." to false
-                                                        }.onFailure { err ->
-                                                            statusBanner = "${profile.name}: ${err.message}" to true
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            onTestLiveWs = if (profile.type == ApiProviderType.GEMINI) {
-                                                {
-                                                    val key = app.keyStore.getApiKey(profile.id).orEmpty()
-                                                    val testModel = if (config.activeVoiceProviderId == profile.id &&
-                                                        config.activeVoiceModelId.isNotBlank() &&
-                                                        GeminiLiveProtocol.isDedicatedTranscribeModel(config.activeVoiceModelId)
-                                                    ) {
-                                                        config.activeVoiceModelId
-                                                    } else {
-                                                        profile.voiceModels.firstOrNull()?.id ?: "gemini-transcribe-live-1"
-                                                    }
-                                                    if (key.isBlank()) {
-                                                        editingProvider = profile
-                                                        statusBanner = "Save your Google AI Studio API key first." to true
-                                                    } else {
-                                                        busyProviderId = profile.id
-                                                        scope.launch {
-                                                            val res = GeminiLiveTranscribeEngine.testLiveHandshake(
-                                                                client = app.httpClient,
-                                                                baseUrl = profile.normalizedBaseUrl(),
-                                                                apiKey = key,
-                                                                modelId = testModel
-                                                            )
-                                                            busyProviderId = null
-                                                            res.onSuccess { statusBanner = it to false }
-                                                                .onFailure { statusBanner = (it.message ?: "Handshake failed") to true }
-                                                        }
-                                                    }
-                                                }
-                                            } else null
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Live Voice Model Selector Card (compact dropdown with default pinned on top)
-                            SmokedGlassSurface(
-                                cornerRadius = VoiceFlowTokens.RadiusXl,
-                                contentPadding = 16.dp
-                            ) {
-                                Text(
-                                    text = "Live Voice Model",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = VoiceFlowTokens.OnSurface
-                                )
-                                Spacer(Modifier.height(8.dp))
-
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    config.providers.forEach { p ->
-                                        FilterChip(
-                                            selected = config.activeVoiceProviderId == p.id,
-                                            onClick = {
-                                                val firstModel = p.voiceModels.firstOrNull()?.id
-                                                    ?: p.allModels.firstOrNull()?.id
-                                                    ?: config.activeVoiceModelId
-                                                app.settings.selectActiveVoiceModel(p.id, firstModel)
-                                            },
-                                            colors = smokedChipColors(),
-                                            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                            label = { Text(p.name, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                }
-
-                                if (activeVoiceProvider != null) {
-                                    Spacer(Modifier.height(10.dp))
-                                    val defaultVoiceId = if (activeVoiceProvider.type == ApiProviderType.GEMINI) {
-                                        "gemini-transcribe-live-1"
-                                    } else {
-                                        activeVoiceProvider.voiceModels.firstOrNull()?.id.orEmpty()
-                                    }
-                                    val orderedVoiceModels = remember(activeVoiceProvider, defaultVoiceId) {
-                                        ModelDropdownHelper.buildVoiceTranscribeModels(
-                                            provider = activeVoiceProvider,
-                                            defaultModelId = defaultVoiceId
-                                        )
-                                    }
-
-                                    ModelDropdownPicker(
-                                        pickerTitle = "Live Voice Model",
-                                        searchPlaceholder = "Search transcribe models (e.g. transcribe, live, whisper)...",
-                                        selectedModelId = config.activeVoiceModelId,
-                                        defaultModelId = defaultVoiceId,
-                                        models = orderedVoiceModels,
-                                        showTransportBadge = true,
-                                        emptyHint = "Tap 'Fetch Models' above or set a custom ID",
-                                        onSelectModel = { modelId ->
-                                            app.settings.selectActiveVoiceModel(activeVoiceProvider.id, modelId)
-                                        }
-                                    )
-
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = if (showCustomVoiceInput) "Hide custom model ID" else "Enter custom model ID",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = VoiceFlowTokens.PrimaryLightBlue,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { showCustomVoiceInput = !showCustomVoiceInput }
-                                            .padding(vertical = 4.dp)
-                                    )
-
-                                    AnimatedVisibility(visible = showCustomVoiceInput) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            }
                                         ) {
-                                            OutlinedTextField(
-                                                value = customVoiceModelInput,
-                                                onValueChange = { customVoiceModelInput = it },
-                                                placeholder = { Text("Custom model ID") },
-                                                textStyle = VoiceFlowTokens.MonoXs,
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                                colors = smokedInputColors(),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
-                                            )
-                                            Button(
-                                                onClick = {
-                                                    if (customVoiceModelInput.isNotBlank()) {
-                                                        app.settings.selectActiveVoiceModel(activeVoiceProvider.id, customVoiceModelInput.trim())
-                                                        statusBanner = "Voice model set to ${customVoiceModelInput.trim()}" to false
-                                                        showCustomVoiceInput = false
+                                            if (isLocal) {
+                                                LocalModelCatalogList(
+                                                    models = LocalModelCatalog.VOICE_MODELS,
+                                                    downloadStates = localDownloadStates,
+                                                    activeModelId = if (isActive) config.activeVoiceModelId else "",
+                                                    onDownload = { app.localModels.startDownload(it) },
+                                                    onCancel = { app.localModels.cancelDownload(it.id) },
+                                                    onDelete = { app.localModels.deleteModel(it.id) },
+                                                    onSelect = { spec ->
+                                                        app.settings.selectActiveVoiceModel(profile.id, spec.id)
+                                                        statusBanner = "Active voice model: ${spec.displayName}" to false
                                                     }
-                                                },
-                                                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = VoiceFlowTokens.GeminiBlueDeep,
-                                                    contentColor = Color.White
-                                                ),
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                                            ) { Text("Use", style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            } else {
+                                                InlineCloudProviderConfig(
+                                                    profile = profile,
+                                                    hasKey = hasKey,
+                                                    isBusy = isBusy,
+                                                    onSaveAndFetch = { enteredKey -> saveAndFetchKey(profile, enteredKey, true) },
+                                                    onEditEndpoint = { editingProvider = profile },
+                                                    onTestLiveWs = if (profile.type == ApiProviderType.GEMINI) {
+                                                        {
+                                                            val key = app.keyStore.getApiKey(profile.id).orEmpty()
+                                                            val testModel = if (isActive && config.activeVoiceModelId.isNotBlank() &&
+                                                                GeminiLiveProtocol.isDedicatedTranscribeModel(config.activeVoiceModelId)
+                                                            ) config.activeVoiceModelId else "gemini-transcribe-live-1"
+                                                            if (key.isBlank()) {
+                                                                statusBanner = "Save your Google AI Studio API key first." to true
+                                                            } else {
+                                                                busyProviderId = profile.id
+                                                                scope.launch {
+                                                                    val res = GeminiLiveTranscribeEngine.testLiveHandshake(
+                                                                        client = app.httpClient,
+                                                                        baseUrl = profile.normalizedBaseUrl(),
+                                                                        apiKey = key,
+                                                                        modelId = testModel
+                                                                    )
+                                                                    busyProviderId = null
+                                                                    res.onSuccess { statusBanner = it to false }
+                                                                        .onFailure { statusBanner = (it.message ?: "Handshake failed") to true }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else null
+                                                )
+
+                                                Spacer(Modifier.height(10.dp))
+                                                val defaultVoiceId = if (profile.type == ApiProviderType.GEMINI) {
+                                                    "gemini-transcribe-live-1"
+                                                } else {
+                                                    profile.voiceModels.firstOrNull()?.id.orEmpty()
+                                                }
+                                                val orderedVoiceModels = remember(profile, defaultVoiceId) {
+                                                    ModelDropdownHelper.buildVoiceTranscribeModels(
+                                                        provider = profile,
+                                                        defaultModelId = defaultVoiceId
+                                                    )
+                                                }
+                                                ModelDropdownPicker(
+                                                    pickerTitle = "${profile.name} Transcribe Models",
+                                                    searchPlaceholder = "Search transcribe models...",
+                                                    selectedModelId = if (isActive) config.activeVoiceModelId else defaultVoiceId,
+                                                    defaultModelId = defaultVoiceId,
+                                                    models = orderedVoiceModels,
+                                                    showTransportBadge = true,
+                                                    isVoiceModel = true,
+                                                    usdToInrRate = config.usdToInrRate,
+                                                    emptyHint = "Save key & fetch models",
+                                                    onSelectModel = { modelId ->
+                                                        app.settings.selectActiveVoiceModel(profile.id, modelId)
+                                                    }
+                                                )
+
+                                                Spacer(Modifier.height(10.dp))
+                                                ThinkingEffortSelector(
+                                                    selectedEffort = config.voiceThinkingEffort,
+                                                    caption = PhraseRewriteService.describeEffectiveEffort(
+                                                        modelId = if (isActive) config.activeVoiceModelId else defaultVoiceId,
+                                                        effort = config.voiceThinkingEffort,
+                                                        isVoiceModel = true
+                                                    ),
+                                                    onSelect = { app.settings.setVoiceThinkingEffort(it) }
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            // Phrase Rewrite & 5-Tone Model Selector Card (compact dropdown with gemini-helium default on top)
+                            // SECTION 2: Phrase Rewrite & 5-Tone Providers
                             val activeRewriteProvider = config.activeRewriteProvider()
                             SmokedGlassSurface(
                                 cornerRadius = VoiceFlowTokens.RadiusXl,
                                 contentPadding = 16.dp
                             ) {
                                 Text(
-                                    text = "Phrase Rewrite & 5-Tone Model",
+                                    text = "Phrase Rewrite & 5-Tone",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = VoiceFlowTokens.OnSurface
                                 )
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(6.dp))
 
+                                // Checkbox: Use a different provider for Rewrite
                                 Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+                                        .background(VoiceFlowTokens.SmokedGlassSubFill)
+                                        .clickable {
+                                            val next = !config.useDifferentRewriteProvider
+                                            app.settings.setUseDifferentRewriteProvider(next)
+                                            if (next) expandedRewriteProviderId = config.activeRewriteProviderId
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    config.providers.forEach { p ->
-                                        FilterChip(
-                                            selected = config.activeRewriteProviderId == p.id,
-                                            onClick = {
-                                                val firstRewrite = p.rewriteModels.firstOrNull()?.id
-                                                    ?: p.allModels.firstOrNull()?.id
-                                                    ?: config.activeRewriteModelId
-                                                app.settings.selectActiveRewriteModel(p.id, firstRewrite)
+                                    Checkbox(
+                                        checked = config.useDifferentRewriteProvider,
+                                        onCheckedChange = { checked ->
+                                            app.settings.setUseDifferentRewriteProvider(checked)
+                                            if (checked) expandedRewriteProviderId = config.activeRewriteProviderId
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = VoiceFlowTokens.GeminiBlueDeep,
+                                            uncheckedColor = VoiceFlowTokens.SilverMuted,
+                                            checkmarkColor = Color.White
+                                        )
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Use a different provider for Rewrite",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = VoiceFlowTokens.OnSurface
+                                        )
+                                        Text(
+                                            text = if (config.useDifferentRewriteProvider) {
+                                                "Pick any provider below with its own API key"
+                                            } else {
+                                                "Reusing ${activeVoiceProvider?.name ?: "Voice"} provider & key"
                                             },
-                                            colors = smokedChipColors(),
-                                            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                            label = { Text(p.name, style = MaterialTheme.typography.labelSmall) }
+                                            fontSize = 11.sp,
+                                            color = VoiceFlowTokens.SilverMuted
                                         )
                                     }
                                 }
 
-                                if (activeRewriteProvider != null) {
-                                    Spacer(Modifier.height(10.dp))
-                                    val defaultRewriteId = if (activeRewriteProvider.type == ApiProviderType.GEMINI) {
-                                        VoiceFlowSettings.DEFAULT_REWRITE_MODEL_ID
-                                    } else {
-                                        activeRewriteProvider.rewriteModels.firstOrNull()?.id.orEmpty()
-                                    }
-                                    val orderedRewriteModels = remember(activeRewriteProvider, defaultRewriteId) {
-                                        ModelDropdownHelper.buildFastRewriteModels(
-                                            provider = activeRewriteProvider,
-                                            defaultModelId = defaultRewriteId
-                                        )
-                                    }
+                                Spacer(Modifier.height(10.dp))
 
-                                    ModelDropdownPicker(
-                                        pickerTitle = "Phrase Rewrite Model",
-                                        searchPlaceholder = "Search fast models (e.g. helium, hydrogen, flash)...",
-                                        selectedModelId = config.activeRewriteModelId,
-                                        defaultModelId = defaultRewriteId,
-                                        models = orderedRewriteModels,
-                                        showTransportBadge = false,
-                                        emptyHint = "Tap 'Fetch Models' above or set a custom ID",
-                                        onSelectModel = { modelId ->
-                                            app.settings.selectActiveRewriteModel(activeRewriteProvider.id, modelId)
-                                        }
-                                    )
-
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = if (showCustomRewriteInput) "Hide custom model ID" else "Enter custom model ID",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = VoiceFlowTokens.PrimaryLightBlue,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { showCustomRewriteInput = !showCustomRewriteInput }
-                                            .padding(vertical = 4.dp)
-                                    )
-
-                                    AnimatedVisibility(visible = showCustomRewriteInput) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = customRewriteModelInput,
-                                                onValueChange = { customRewriteModelInput = it },
-                                                placeholder = { Text("Custom model ID") },
-                                                textStyle = VoiceFlowTokens.MonoXs,
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                                colors = smokedInputColors(),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+                                if (!config.useDifferentRewriteProvider) {
+                                    val sharedProvider = activeVoiceProvider ?: activeRewriteProvider
+                                    if (sharedProvider != null) {
+                                        if (sharedProvider.type == ApiProviderType.LOCAL_ON_DEVICE) {
+                                            LocalModelCatalogList(
+                                                models = LocalModelCatalog.REWRITE_MODELS,
+                                                downloadStates = localDownloadStates,
+                                                activeModelId = if (config.activeRewriteProviderId == sharedProvider.id) config.activeRewriteModelId else "",
+                                                onDownload = { app.localModels.startDownload(it) },
+                                                onCancel = { app.localModels.cancelDownload(it.id) },
+                                                onDelete = { app.localModels.deleteModel(it.id) },
+                                                onSelect = { spec ->
+                                                    app.settings.selectActiveRewriteModel(sharedProvider.id, spec.id)
+                                                    statusBanner = "Active rewrite model: ${spec.displayName}" to false
+                                                }
                                             )
-                                            Button(
-                                                onClick = {
-                                                    if (customRewriteModelInput.isNotBlank()) {
-                                                        app.settings.selectActiveRewriteModel(activeRewriteProvider.id, customRewriteModelInput.trim())
-                                                        statusBanner = "Rewrite model set to ${customRewriteModelInput.trim()}" to false
-                                                        showCustomRewriteInput = false
+                                        } else {
+                                            val defaultRewriteId = if (sharedProvider.type == ApiProviderType.GEMINI) {
+                                                VoiceFlowSettings.DEFAULT_REWRITE_MODEL_ID
+                                            } else {
+                                                sharedProvider.rewriteModels.firstOrNull()?.id.orEmpty()
+                                            }
+                                            val orderedRewriteModels = remember(sharedProvider, defaultRewriteId) {
+                                                ModelDropdownHelper.buildFastRewriteModels(
+                                                    provider = sharedProvider,
+                                                    defaultModelId = defaultRewriteId
+                                                )
+                                            }
+                                            ModelDropdownPicker(
+                                                pickerTitle = "${sharedProvider.name} Rewrite Models",
+                                                searchPlaceholder = "Search rewrite models...",
+                                                selectedModelId = config.activeRewriteModelId,
+                                                defaultModelId = defaultRewriteId,
+                                                models = orderedRewriteModels,
+                                                showTransportBadge = false,
+                                                isVoiceModel = false,
+                                                usdToInrRate = config.usdToInrRate,
+                                                emptyHint = "No rewrite models on ${sharedProvider.name}",
+                                                onSelectModel = { modelId ->
+                                                    app.settings.selectActiveRewriteModel(sharedProvider.id, modelId)
+                                                }
+                                            )
+                                            Spacer(Modifier.height(10.dp))
+                                            ThinkingEffortSelector(
+                                                selectedEffort = config.rewriteThinkingEffort,
+                                                caption = PhraseRewriteService.describeEffectiveEffort(
+                                                    modelId = config.activeRewriteModelId,
+                                                    effort = config.rewriteThinkingEffort,
+                                                    isVoiceModel = false
+                                                ),
+                                                onSelect = { app.settings.setRewriteThinkingEffort(it) }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    // Separate Rewrite Provider Accordion (Google, OpenAI, Anthropic, OpenRouter, Groq, Mistral, NVIDIA, Local)
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rewriteProviders.forEach { profile ->
+                                            val isActive = config.activeRewriteProviderId == profile.id
+                                            val isExpanded = expandedRewriteProviderId == profile.id
+                                            val isLocal = profile.type == ApiProviderType.LOCAL_ON_DEVICE
+                                            val hasKey = providerHasKeyMap[profile.id] == true
+                                            val isBusy = busyProviderId == profile.id
+
+                                            ProviderAccordionCard(
+                                                profile = profile,
+                                                isActive = isActive,
+                                                isExpanded = isExpanded,
+                                                hasKey = hasKey,
+                                                isBusy = isBusy,
+                                                subtitle = if (isLocal) {
+                                                    val dlCount = LocalModelCatalog.REWRITE_MODELS.count {
+                                                        localDownloadStates[it.id] is LocalDownloadState.Downloaded
+                                                    }
+                                                    "Free ₹0 · Offline ($dlCount/${LocalModelCatalog.REWRITE_MODELS.size} downloaded)"
+                                                } else {
+                                                    "${profile.rewriteModels.size} rewrite models"
+                                                },
+                                                canDelete = !ApiProviderProfile.isBuiltInId(profile.id),
+                                                onToggleExpand = {
+                                                    expandedRewriteProviderId = if (isExpanded) null else profile.id
+                                                    if (!isActive) {
+                                                        val firstModel = if (isLocal) {
+                                                            LocalModelCatalog.REWRITE_MODELS.firstOrNull {
+                                                                localDownloadStates[it.id] is LocalDownloadState.Downloaded
+                                                            }?.id ?: LocalModelCatalog.REWRITE_MODELS.first().id
+                                                        } else {
+                                                            profile.rewriteModels.firstOrNull()?.id ?: config.activeRewriteModelId
+                                                        }
+                                                        app.settings.selectActiveRewriteModel(profile.id, firstModel)
                                                     }
                                                 },
-                                                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                                colors = ButtonDefaults.buttonColors(
-                                                    containerColor = VoiceFlowTokens.GeminiBlueDeep,
-                                                    contentColor = Color.White
-                                                ),
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                                            ) { Text("Use", style = MaterialTheme.typography.labelSmall) }
+                                                onDelete = {
+                                                    app.keyStore.removeApiKey(profile.id)
+                                                    keyVersion++
+                                                    app.settings.removeProvider(profile.id)
+                                                }
+                                            ) {
+                                                if (isLocal) {
+                                                    LocalModelCatalogList(
+                                                        models = LocalModelCatalog.REWRITE_MODELS,
+                                                        downloadStates = localDownloadStates,
+                                                        activeModelId = if (isActive) config.activeRewriteModelId else "",
+                                                        onDownload = { app.localModels.startDownload(it) },
+                                                        onCancel = { app.localModels.cancelDownload(it.id) },
+                                                        onDelete = { app.localModels.deleteModel(it.id) },
+                                                        onSelect = { spec ->
+                                                            app.settings.selectActiveRewriteModel(profile.id, spec.id)
+                                                            statusBanner = "Active rewrite model: ${spec.displayName}" to false
+                                                        }
+                                                    )
+                                                } else {
+                                                    InlineCloudProviderConfig(
+                                                        profile = profile,
+                                                        hasKey = hasKey,
+                                                        isBusy = isBusy,
+                                                        onSaveAndFetch = { enteredKey -> saveAndFetchKey(profile, enteredKey, false) },
+                                                        onEditEndpoint = { editingProvider = profile },
+                                                        onTestLiveWs = null
+                                                    )
+
+                                                    Spacer(Modifier.height(10.dp))
+                                                    val defaultRewriteId = if (profile.type == ApiProviderType.GEMINI) {
+                                                        VoiceFlowSettings.DEFAULT_REWRITE_MODEL_ID
+                                                    } else {
+                                                        profile.rewriteModels.firstOrNull()?.id.orEmpty()
+                                                    }
+                                                    val orderedRewriteModels = remember(profile, defaultRewriteId) {
+                                                        ModelDropdownHelper.buildFastRewriteModels(
+                                                            provider = profile,
+                                                            defaultModelId = defaultRewriteId
+                                                        )
+                                                    }
+                                                    ModelDropdownPicker(
+                                                        pickerTitle = "${profile.name} Rewrite Models",
+                                                        searchPlaceholder = "Search rewrite models...",
+                                                        selectedModelId = if (isActive) config.activeRewriteModelId else defaultRewriteId,
+                                                        defaultModelId = defaultRewriteId,
+                                                        models = orderedRewriteModels,
+                                                        showTransportBadge = false,
+                                                        isVoiceModel = false,
+                                                        usdToInrRate = config.usdToInrRate,
+                                                        emptyHint = "Save key & fetch models",
+                                                        onSelectModel = { modelId ->
+                                                            app.settings.selectActiveRewriteModel(profile.id, modelId)
+                                                        }
+                                                    )
+
+                                                    Spacer(Modifier.height(10.dp))
+                                                    ThinkingEffortSelector(
+                                                        selectedEffort = config.rewriteThinkingEffort,
+                                                        caption = PhraseRewriteService.describeEffectiveEffort(
+                                                            modelId = if (isActive) config.activeRewriteModelId else defaultRewriteId,
+                                                            effort = config.rewriteThinkingEffort,
+                                                            isVoiceModel = false
+                                                        ),
+                                                        onSelect = { app.settings.setRewriteThinkingEffort(it) }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                        }
+
+                        VoiceFlowTab.USAGE -> {
+                            val snapshot = remember(usageRecords, usageFilter) {
+                                UsageStatsReducer.computeSnapshot(usageRecords, usageFilter)
+                            }
+                            UsageStatsTabContent(
+                                snapshot = snapshot,
+                                selectedFilter = usageFilter,
+                                onSelectFilter = { usageFilter = it },
+                                fxRateInput = fxRateInput,
+                                onFxRateInputChange = { next ->
+                                    fxRateInput = next
+                                    next.toFloatOrNull()?.let { parsed ->
+                                        if (parsed in 1f..500f) app.settings.setUsdToInrRate(parsed)
+                                    }
+                                },
+                                onResetClick = { showResetUsageDialog = true }
+                            )
                         }
 
                         VoiceFlowTab.SETTINGS -> {
@@ -1211,6 +1405,42 @@ fun VoiceFlowScreen(
         )
     }
 
+    if (showResetUsageDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetUsageDialog = false },
+            containerColor = VoiceFlowTokens.SurfaceCardHighest,
+            title = { Text("Reset Usage Stats?", color = VoiceFlowTokens.OnSurface) },
+            text = {
+                Text(
+                    "This clears all local call totals, ₹1 milestones, and per-model usage history on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = VoiceFlowTokens.SilverMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        app.usageStats.clearAll()
+                        showResetUsageDialog = false
+                        statusBanner = "Usage stats cleared" to false
+                    },
+                    shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VoiceFlowTokens.ErrorLight,
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetUsageDialog = false }) {
+                    Text("Cancel", color = VoiceFlowTokens.SilverMuted)
+                }
+            }
+        )
+    }
+
     editingProvider?.let { profile ->
         ProviderEditorDialog(
             initialProfile = profile,
@@ -1331,7 +1561,7 @@ private fun LiquidGlassDockBar(
             )
             val interactionSource = remember { MutableInteractionSource() }
 
-            Row(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .then(
@@ -1362,9 +1592,9 @@ private fun LiquidGlassDockBar(
                         }
                     )
                     .clickable(interactionSource = interactionSource, indication = null) { onSelect(tab) }
-                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Box {
                     Icon(
@@ -1384,10 +1614,11 @@ private fun LiquidGlassDockBar(
                         )
                     }
                 }
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = tab.label,
-                    style = MaterialTheme.typography.labelLarge,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = contentTint,
                     maxLines = 1,
                     softWrap = false,
@@ -1403,6 +1634,7 @@ private fun ActiveModelGlanceCard(
     label: String,
     icon: ImageVector,
     modelId: String,
+    priceBadge: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -1437,6 +1669,16 @@ private fun ActiveModelGlanceCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        if (!priceBadge.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = priceBadge,
+                fontSize = 10.sp,
+                color = VoiceFlowTokens.LiveWsMint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1893,6 +2135,8 @@ private fun ModelDropdownPicker(
     defaultModelId: String,
     models: List<DiscoveredModel>,
     showTransportBadge: Boolean,
+    isVoiceModel: Boolean = false,
+    usdToInrRate: Float = ModelPricingCatalog.DEFAULT_USD_TO_INR,
     emptyHint: String,
     onSelectModel: (String) -> Unit
 ) {
@@ -1966,6 +2210,19 @@ private fun ModelDropdownPicker(
                         color = VoiceFlowTokens.SilverSubtle
                     )
                 }
+            }
+            if (selectedModelId.isNotBlank()) {
+                Text(
+                    text = ModelPricingCatalog.formatModelPickerSubtitle(
+                        modelId = selectedModelId,
+                        usdToInrRate = usdToInrRate,
+                        isVoiceModel = isVoiceModel
+                    ),
+                    fontSize = 11.sp,
+                    color = VoiceFlowTokens.SilverMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         Spacer(Modifier.width(8.dp))
@@ -2155,6 +2412,39 @@ private fun ModelDropdownPicker(
                                                 fontSize = 11.sp,
                                                 color = VoiceFlowTokens.LiveWsMint
                                             )
+                                        }
+                                        val rowPricing = ModelPricingCatalog.lookup(model.id, isVoiceHint = isVoiceModel)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = ModelPricingCatalog.formatModelPickerSubtitle(
+                                                    modelId = model.id,
+                                                    usdToInrRate = usdToInrRate,
+                                                    isVoiceModel = isVoiceModel
+                                                ),
+                                                fontSize = 10.sp,
+                                                color = VoiceFlowTokens.SilverMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (rowPricing?.badgeTag != null && rowPricing.badgeTag != "Live") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(VoiceFlowTokens.PillShape)
+                                                        .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.16f))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                ) {
+                                                    Text(
+                                                        text = rowPricing.badgeTag,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = VoiceFlowTokens.LiveWsMint
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                     if (isSelected) {
@@ -2482,4 +2772,816 @@ private fun ProviderEditorDialog(
             }
         }
     )
+}
+
+@Composable
+private fun ThinkingEffortSelector(
+    selectedEffort: ThinkingEffort,
+    caption: String,
+    onSelect: (ThinkingEffort) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Thinking Effort",
+            style = MaterialTheme.typography.labelSmall,
+            color = VoiceFlowTokens.SilverMuted
+        )
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ThinkingEffort.entries.forEach { effort ->
+                FilterChip(
+                    selected = selectedEffort == effort,
+                    onClick = { onSelect(effort) },
+                    colors = smokedChipColors(),
+                    shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                    label = { Text(effort.label, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+        }
+        Text(
+            text = caption,
+            fontSize = 11.sp,
+            color = VoiceFlowTokens.SilverSubtle
+        )
+    }
+}
+
+@Composable
+private fun UsageStatsTabContent(
+    snapshot: UsageSnapshot,
+    selectedFilter: UsageTimeFilter,
+    onSelectFilter: (UsageTimeFilter) -> Unit,
+    fxRateInput: String,
+    onFxRateInputChange: (String) -> Unit,
+    onResetClick: () -> Unit
+) {
+    val dateFmt = remember { SimpleDateFormat("d MMM, h:mm a", Locale.US) }
+
+    // Time Filter Chips
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        UsageTimeFilter.entries.forEach { filter ->
+            FilterChip(
+                selected = selectedFilter == filter,
+                onClick = { onSelectFilter(filter) },
+                colors = smokedChipColors(),
+                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                label = { Text(filter.label, style = MaterialTheme.typography.labelSmall) }
+            )
+        }
+    }
+
+    // Hero Spend & Live ₹1 Progress Card
+    SmokedGlassSurface(
+        cornerRadius = VoiceFlowTokens.RadiusXl,
+        contentPadding = 16.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "${selectedFilter.label} Spend",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = VoiceFlowTokens.SilverMuted
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = ModelPricingCatalog.formatInr(snapshot.filtered.totalInr),
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = VoiceFlowTokens.OnSurface
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${snapshot.filtered.callCount} calls",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = VoiceFlowTokens.LiveWsMint
+                )
+                Text(
+                    text = "${snapshot.filtered.dictationCount} voice · ${snapshot.filtered.rewriteCount} rewrite",
+                    fontSize = 11.sp,
+                    color = VoiceFlowTokens.SilverMuted
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = VoiceFlowTokens.SilverAccent.copy(alpha = 0.12f))
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Current ₹1 Progress (#${snapshot.currentBucket.rupeeIndex})",
+                style = MaterialTheme.typography.labelSmall,
+                color = VoiceFlowTokens.SilverMuted
+            )
+            Text(
+                text = "${ModelPricingCatalog.formatInr(snapshot.currentBucket.spendInCurrentRupeeInr)} / ₹1.00",
+                style = VoiceFlowTokens.MonoXs,
+                color = VoiceFlowTokens.PrimaryLightBlue
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+            progress = { snapshot.currentBucket.progressFraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(VoiceFlowTokens.PillShape),
+            color = VoiceFlowTokens.PrimaryLightBlue,
+            trackColor = VoiceFlowTokens.SurfaceCardHighest
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${snapshot.currentBucket.callCount} calls · " +
+                String.format(Locale.US, "%.1f min audio", snapshot.currentBucket.audioSeconds / 60.0) +
+                " · ${snapshot.currentBucket.inputTokens + snapshot.currentBucket.outputTokens} tokens",
+            fontSize = 11.sp,
+            color = VoiceFlowTokens.SilverSubtle
+        )
+    }
+
+    // Every ₹1 Used Milestone Ledger
+    SmokedGlassSurface(
+        cornerRadius = VoiceFlowTokens.RadiusXl,
+        contentPadding = 16.dp
+    ) {
+        Text(
+            text = "Every ₹1 Used",
+            style = MaterialTheme.typography.titleMedium,
+            color = VoiceFlowTokens.OnSurface
+        )
+        Spacer(Modifier.height(8.dp))
+        if (snapshot.milestones.isEmpty()) {
+            Text(
+                text = "No completed ₹1 milestone yet. Once you cross ₹1.00 total, a summary row is logged here automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = VoiceFlowTokens.SilverMuted
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                snapshot.milestones.forEach { m ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+                            .background(VoiceFlowTokens.SmokedGlassSubFill)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "₹${m.rupeeIndex} Used",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = VoiceFlowTokens.LiveWsMint
+                            )
+                            Text(
+                                text = dateFmt.format(Date(m.crossedEpochMs)),
+                                fontSize = 10.sp,
+                                color = VoiceFlowTokens.SilverSubtle
+                            )
+                        }
+                        Text(
+                            text = "${m.callCount} calls (${m.dictationCount} voice · ${m.rewriteCount} rewrite) · " +
+                                String.format(Locale.US, "%.1f min", m.audioSeconds / 60.0),
+                            fontSize = 11.sp,
+                            color = VoiceFlowTokens.OnSurface
+                        )
+                        Text(
+                            text = "Top: ${m.topModelId} · ${m.inputTokens + m.outputTokens} tokens",
+                            fontSize = 10.sp,
+                            color = VoiceFlowTokens.SilverMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Per-Model Breakdown
+    SmokedGlassSurface(
+        cornerRadius = VoiceFlowTokens.RadiusXl,
+        contentPadding = 16.dp
+    ) {
+        Text(
+            text = "By Model (${selectedFilter.label})",
+            style = MaterialTheme.typography.titleMedium,
+            color = VoiceFlowTokens.OnSurface
+        )
+        Spacer(Modifier.height(8.dp))
+        if (snapshot.filtered.byModel.isEmpty()) {
+            Text(
+                text = "No API calls recorded yet for this period.",
+                style = MaterialTheme.typography.bodySmall,
+                color = VoiceFlowTokens.SilverMuted
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                snapshot.filtered.byModel.forEach { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+                            .background(VoiceFlowTokens.SmokedGlassSubFill)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = row.modelId,
+                                style = VoiceFlowTokens.MonoXs,
+                                color = VoiceFlowTokens.OnSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${row.callCount} calls · " +
+                                    String.format(Locale.US, "%.1f min", row.audioSeconds / 60.0) +
+                                    " · ${row.inputTokens + row.outputTokens} tok",
+                                fontSize = 10.sp,
+                                color = VoiceFlowTokens.SilverMuted
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = ModelPricingCatalog.formatInr(row.totalInr),
+                            style = VoiceFlowTokens.MonoSm,
+                            color = VoiceFlowTokens.PrimaryLightBlue
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Offline Conversion Rate & Reset
+    SmokedGlassSurface(
+        cornerRadius = VoiceFlowTokens.RadiusXl,
+        contentPadding = 16.dp
+    ) {
+        Text(
+            text = "Rate: ₹ per 1 USD (offline)",
+            style = MaterialTheme.typography.labelSmall,
+            color = VoiceFlowTokens.SilverMuted
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = fxRateInput,
+                onValueChange = onFxRateInputChange,
+                placeholder = { Text("86") },
+                textStyle = VoiceFlowTokens.MonoSm,
+                singleLine = true,
+                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                colors = smokedInputColors(),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+            )
+            OutlinedButton(
+                onClick = onResetClick,
+                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                border = BorderStroke(1.dp, VoiceFlowTokens.ErrorLight.copy(alpha = 0.45f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = VoiceFlowTokens.ErrorLight,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Reset", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.ErrorLight)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderAccordionCard(
+    profile: ApiProviderProfile,
+    isActive: Boolean,
+    isExpanded: Boolean,
+    hasKey: Boolean,
+    isBusy: Boolean,
+    subtitle: String,
+    canDelete: Boolean,
+    onToggleExpand: () -> Unit,
+    onDelete: () -> Unit,
+    expandedContent: @Composable () -> Unit
+) {
+    val isLocal = profile.type == ApiProviderType.LOCAL_ON_DEVICE
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(160),
+        label = "provider_chevron_${profile.id}"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(VoiceFlowTokens.RadiusMd))
+            .background(
+                if (isActive) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.14f)
+                else VoiceFlowTokens.SmokedGlassSubFill
+            )
+            .border(
+                width = 1.dp,
+                color = if (isActive) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.55f)
+                else VoiceFlowTokens.SilverAccent.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(VoiceFlowTokens.RadiusMd)
+            )
+            .animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = profile.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = VoiceFlowTokens.OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isActive) {
+                        Box(
+                            modifier = Modifier
+                                .clip(VoiceFlowTokens.PillShape)
+                                .background(VoiceFlowTokens.GeminiBlueDeep)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text("Active", fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                    }
+                    if (isLocal) {
+                        Box(
+                            modifier = Modifier
+                                .clip(VoiceFlowTokens.PillShape)
+                                .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.18f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text("Free ₹0", fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = VoiceFlowTokens.LiveWsMint)
+                        }
+                    } else if (hasKey) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(VoiceFlowTokens.Success)
+                        )
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = VoiceFlowTokens.SilverMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = VoiceFlowTokens.PrimaryLightBlue
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                if (canDelete) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove provider",
+                            tint = VoiceFlowTokens.SilverMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (isExpanded) "Collapse" else "Expand",
+                    tint = VoiceFlowTokens.SilverAccent,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .rotate(chevronRotation)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = fadeIn(tween(150)) + expandVertically(),
+            exit = fadeOut(tween(100)) + shrinkVertically()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+            ) {
+                HorizontalDivider(color = VoiceFlowTokens.SilverAccent.copy(alpha = 0.10f))
+                Spacer(Modifier.height(10.dp))
+                expandedContent()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineCloudProviderConfig(
+    profile: ApiProviderProfile,
+    hasKey: Boolean,
+    isBusy: Boolean,
+    onSaveAndFetch: (String) -> Unit,
+    onEditEndpoint: () -> Unit,
+    onTestLiveWs: (() -> Unit)?
+) {
+    var apiKeyInput by remember(profile.id) { mutableStateOf("") }
+    var showKey by remember(profile.id) { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Endpoint: ${profile.normalizedBaseUrl()}",
+                fontSize = 10.sp,
+                color = VoiceFlowTokens.SilverSubtle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "Edit URL",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = VoiceFlowTokens.PrimaryLightBlue,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onEditEndpoint)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+        }
+
+        OutlinedTextField(
+            value = apiKeyInput,
+            onValueChange = { apiKeyInput = it },
+            placeholder = {
+                Text(
+                    text = if (hasKey) "Encrypted key saved · paste new key to replace"
+                    else "Paste ${profile.name} API key...",
+                    fontSize = 11.sp
+                )
+            },
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                Text(
+                    text = if (showKey) "Hide" else "Show",
+                    fontSize = 10.sp,
+                    color = VoiceFlowTokens.PrimaryLightBlue,
+                    modifier = Modifier
+                        .clickable { showKey = !showKey }
+                        .padding(horizontal = 8.dp)
+                )
+            },
+            textStyle = VoiceFlowTokens.MonoXs,
+            singleLine = true,
+            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+            colors = smokedInputColors(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = {
+                    onSaveAndFetch(apiKeyInput)
+                    if (apiKeyInput.isNotBlank()) apiKeyInput = ""
+                },
+                enabled = !isBusy && (apiKeyInput.isNotBlank() || hasKey),
+                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = if (apiKeyInput.isNotBlank()) "Save Key & Fetch" else "Fetch Models",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            if (onTestLiveWs != null) {
+                OutlinedButton(
+                    onClick = onTestLiveWs,
+                    enabled = !isBusy && hasKey,
+                    shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                    border = BorderStroke(1.dp, VoiceFlowTokens.LiveWsMint.copy(alpha = 0.45f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text("Test Live", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.LiveWsMint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalModelCatalogList(
+    models: List<LocalModelSpec>,
+    downloadStates: Map<String, LocalDownloadState>,
+    activeModelId: String,
+    onDownload: (LocalModelSpec) -> Unit,
+    onCancel: (LocalModelSpec) -> Unit,
+    onDelete: (LocalModelSpec) -> Unit,
+    onSelect: (LocalModelSpec) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        models.forEach { spec ->
+            val state = downloadStates[spec.id] ?: LocalDownloadState.NotDownloaded
+            val isSelected = activeModelId == spec.id
+            LocalModelDownloadRow(
+                spec = spec,
+                state = state,
+                isSelected = isSelected,
+                onDownload = { onDownload(spec) },
+                onCancel = { onCancel(spec) },
+                onDelete = { onDelete(spec) },
+                onSelect = { onSelect(spec) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalModelDownloadRow(
+    spec: LocalModelSpec,
+    state: LocalDownloadState,
+    isSelected: Boolean,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onDelete: () -> Unit,
+    onSelect: () -> Unit
+) {
+    val isDownloaded = state is LocalDownloadState.Downloaded
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+            .background(
+                if (isSelected && isDownloaded) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.22f)
+                else VoiceFlowTokens.SmokedInputFill
+            )
+            .border(
+                1.dp,
+                if (isSelected && isDownloaded) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.70f)
+                else VoiceFlowTokens.SilverAccent.copy(alpha = 0.12f),
+                RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+            )
+            .clickable(enabled = isDownloaded) { onSelect() }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = spec.displayName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = VoiceFlowTokens.OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(VoiceFlowTokens.PillShape)
+                            .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = spec.badge,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = VoiceFlowTokens.LiveWsMint
+                        )
+                    }
+                }
+
+                StarRatingRow(rating = spec.ratingOutOf5)
+
+                Text(
+                    text = spec.description,
+                    fontSize = 11.sp,
+                    color = VoiceFlowTokens.SilverMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Memory,
+                            contentDescription = null,
+                            tint = VoiceFlowTokens.PrimaryLightBlue,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(spec.formatRam(), fontSize = 10.sp, color = VoiceFlowTokens.SilverAccent)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Storage,
+                            contentDescription = null,
+                            tint = VoiceFlowTokens.Warning,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(spec.formatStorage(), fontSize = 10.sp, color = VoiceFlowTokens.SilverAccent)
+                    }
+                    Text("· ${spec.languages}", fontSize = 10.sp, color = VoiceFlowTokens.SilverSubtle)
+                }
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            when (state) {
+                is LocalDownloadState.NotDownloaded,
+                is LocalDownloadState.Failed -> {
+                    Button(
+                        onClick = onDownload,
+                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = "Download", modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Get", fontSize = 11.sp)
+                    }
+                }
+                is LocalDownloadState.Downloading -> {
+                    OutlinedButton(
+                        onClick = onCancel,
+                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                        border = BorderStroke(1.dp, VoiceFlowTokens.ErrorLight.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Stop", fontSize = 11.sp, color = VoiceFlowTokens.ErrorLight)
+                    }
+                }
+                is LocalDownloadState.Extracting -> {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = VoiceFlowTokens.LiveWsMint
+                    )
+                }
+                is LocalDownloadState.Downloaded -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Button(
+                            onClick = onSelect,
+                            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SurfaceCardHighest,
+                                contentColor = if (isSelected) Color.Black else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(if (isSelected) "Active" else "Use", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete downloaded model",
+                                tint = VoiceFlowTokens.ErrorLight,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        when (state) {
+            is LocalDownloadState.Downloading -> {
+                LinearProgressIndicator(
+                    progress = { state.progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(VoiceFlowTokens.PillShape),
+                    color = VoiceFlowTokens.PrimaryLightBlue,
+                    trackColor = VoiceFlowTokens.SurfaceCardHighest
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "Downloading %.0f%% (%.1f / %.0f MB)...",
+                        state.progress * 100f,
+                        state.downloadedMb,
+                        state.totalMb
+                    ),
+                    fontSize = 10.sp,
+                    color = VoiceFlowTokens.PrimaryLightBlue
+                )
+            }
+            is LocalDownloadState.Extracting -> {
+                Text(
+                    text = "Extracting model files...",
+                    fontSize = 10.sp,
+                    color = VoiceFlowTokens.LiveWsMint
+                )
+            }
+            is LocalDownloadState.Failed -> {
+                Text(
+                    text = state.message,
+                    fontSize = 10.sp,
+                    color = VoiceFlowTokens.ErrorLight
+                )
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun StarRatingRow(rating: Float) {
+    val gold = Color(0xFFFBBC05)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        for (i in 1..5) {
+            val icon = when {
+                rating >= i -> Icons.Rounded.Star
+                rating >= i - 0.5f -> Icons.Rounded.StarHalf
+                else -> Icons.Rounded.StarOutline
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = gold,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = String.format(Locale.US, "%.1f / 5", rating),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = VoiceFlowTokens.SilverAccent
+        )
+    }
 }

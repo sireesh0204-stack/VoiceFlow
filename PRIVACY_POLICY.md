@@ -3,18 +3,19 @@
 **Effective Date:** December 22, 2026  
 **App Package:** `dev.sireesh.voiceflow`
 
-VoiceFlow is a personal, bring-your-own-key (BYOK) voice dictation utility designed with privacy and security first.
+VoiceFlow is a privacy-first voice dictation and phrase-rewriting utility that runs **100% offline with local on-device models**, or optionally with your own Bring-Your-Own-Key (BYOK) cloud API provider.
 
 ## 1. Zero Developer Data Collection
 VoiceFlow has **no developer backend, no analytics, no advertising SDKs, and no crash-reporting trackers**. The developer does not collect, store, sell, or share any personal data, audio recordings, transcripts, or API keys.
 
-## 2. On-Device Encrypted Storage
-- Your **API keys** and **local dictation history** (last 20 items) are encrypted on your device using **Android Keystore AES-256-GCM**.
+## 2. On-Device Encrypted Storage & Offline Mode
+- **Completely Offline Local Mode:** When you select **Local (On-Device)** models and download the open weights once (from GitHub Releases or Hugging Face over HTTPS into app-private storage), all speech-to-text transcription and phrase rewriting execute **100% offline on your device** with zero network requests.
+- Your **API keys**, **local dictation history** (last 20 items), and **usage stats** are encrypted on your device using **Android Keystore AES-256-GCM**.
 - Cloud backup and device-to-device data transfer are disabled (`android:allowBackup="false"`, `data_extraction_rules.xml`, and `backup_rules.xml`).
-- You can delete your API keys or clear your dictation history at any time inside the app.
+- You can delete downloaded local models, API keys, dictation history, or usage stats at any time inside the app.
 
-## 3. Direct User-Configured AI API Requests
-When you actively tap the floating microphone or trigger a tone rewrite:
+## 3. Optional User-Configured Cloud AI API Requests
+Only if you choose a cloud provider (such as Google AI Studio, OpenAI, Anthropic, OpenRouter, Groq, Mistral, NVIDIA NIM, or a custom endpoint) and actively tap the floating microphone or trigger a tone rewrite:
 - Audio or selected text is sent **directly from your device** over **strict TLS 1.2/1.3 (HTTPS/WSS)** to the AI endpoint you configured (for example, Google AI Studio `generativelanguage.googleapis.com`) using your own API key.
 - VoiceFlow blocks cleartext `http://` requests to remote endpoints and does not follow HTTP redirects.
 - Those requests are governed by the privacy policy of the AI provider whose API key you chose to enter.

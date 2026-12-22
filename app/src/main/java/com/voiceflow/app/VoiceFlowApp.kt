@@ -3,7 +3,9 @@ package com.voiceflow.app
 import android.app.Application
 import com.voiceflow.app.data.DictationHistoryStore
 import com.voiceflow.app.data.SecureKeyStore
+import com.voiceflow.app.data.UsageStatsStore
 import com.voiceflow.app.data.VoiceFlowSettings
+import com.voiceflow.app.local.LocalModelManager
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -19,6 +21,12 @@ class VoiceFlowApp : Application() {
     lateinit var history: DictationHistoryStore
         private set
 
+    lateinit var usageStats: UsageStatsStore
+        private set
+
+    lateinit var localModels: LocalModelManager
+        private set
+
     lateinit var httpClient: OkHttpClient
         private set
 
@@ -28,6 +36,8 @@ class VoiceFlowApp : Application() {
         keyStore = SecureKeyStore(this)
         settings = VoiceFlowSettings(this)
         history = DictationHistoryStore(this, keyStore)
+        usageStats = UsageStatsStore(this, keyStore)
+        localModels = LocalModelManager(this)
         httpClient = OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
             .followRedirects(false)

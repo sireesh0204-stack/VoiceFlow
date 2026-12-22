@@ -5,14 +5,17 @@ import org.json.JSONObject
 
 enum class ApiProviderType(val label: String) {
     GEMINI("Google AI Studio (Gemini)"),
-    OPENAI_COMPATIBLE("OpenAI-Compatible API")
+    OPENAI_COMPATIBLE("OpenAI-Compatible API"),
+    ANTHROPIC("Anthropic Claude"),
+    LOCAL_ON_DEVICE("Local (On-Device · Free)")
 }
 
 enum class VoiceTransport(val badge: String) {
     GEMINI_LIVE_WS("Live WS"),
     OPENAI_REALTIME_WS("Realtime WS"),
     OPENAI_AUDIO_REST("Audio REST"),
-    GEMINI_AUDIO_REST("Gemini REST")
+    GEMINI_AUDIO_REST("Gemini REST"),
+    LOCAL_ON_DEVICE("On-Device")
 }
 
 enum class TranscriptionMode(val apiValue: String, val label: String) {
@@ -23,6 +26,18 @@ enum class TranscriptionMode(val apiValue: String, val label: String) {
 enum class OrbitExistingTextBehavior(val label: String) {
     REWRITE_EXISTING_OR_DICTATE("Smart: Rewrite existing text, or dictate if empty"),
     ALWAYS_DICTATE("Always dictate in selected style")
+}
+
+enum class ThinkingEffort(
+    val label: String,
+    val geminiValue: String,
+    val openAiValue: String
+) {
+    AUTO("Auto", "", ""),
+    MINIMAL("Minimal", "MINIMAL", "minimal"),
+    LOW("Low", "LOW", "low"),
+    MEDIUM("Medium", "MEDIUM", "medium"),
+    HIGH("High", "HIGH", "high")
 }
 
 /**
@@ -108,6 +123,12 @@ enum class ProviderPreset(
         defaultBaseUrl = "https://api.openai.com/v1",
         keyHint = "sk-..."
     ),
+    ANTHROPIC(
+        displayName = "Anthropic (Claude)",
+        type = ApiProviderType.ANTHROPIC,
+        defaultBaseUrl = "https://api.anthropic.com",
+        keyHint = "sk-ant-..."
+    ),
     GROQ(
         displayName = "Groq (Ultra-Fast Whisper)",
         type = ApiProviderType.OPENAI_COMPATIBLE,
@@ -119,6 +140,12 @@ enum class ProviderPreset(
         type = ApiProviderType.OPENAI_COMPATIBLE,
         defaultBaseUrl = "https://api.mistral.ai/v1",
         keyHint = "Mistral API Key"
+    ),
+    NVIDIA(
+        displayName = "NVIDIA NIM",
+        type = ApiProviderType.OPENAI_COMPATIBLE,
+        defaultBaseUrl = "https://integrate.api.nvidia.com/v1",
+        keyHint = "nvapi-..."
     ),
     OPENROUTER(
         displayName = "OpenRouter",
@@ -200,6 +227,134 @@ data class ApiProviderProfile(
 
     companion object {
         const val DEFAULT_GEMINI_ID = "google_ai_studio"
+        const val DEFAULT_OPENAI_ID = "openai"
+        const val DEFAULT_ANTHROPIC_ID = "anthropic"
+        const val DEFAULT_OPENROUTER_ID = "openrouter"
+        const val DEFAULT_GROQ_ID = "groq"
+        const val DEFAULT_MISTRAL_ID = "mistral"
+        const val DEFAULT_NVIDIA_ID = "nvidia"
+        const val LOCAL_PROVIDER_ID = "local_on_device"
+
+        fun isBuiltInId(id: String): Boolean = id in setOf(
+            DEFAULT_GEMINI_ID,
+            DEFAULT_OPENAI_ID,
+            DEFAULT_ANTHROPIC_ID,
+            DEFAULT_OPENROUTER_ID,
+            DEFAULT_GROQ_ID,
+            DEFAULT_MISTRAL_ID,
+            DEFAULT_NVIDIA_ID,
+            LOCAL_PROVIDER_ID
+        )
+
+        fun defaultBuiltInProviders(): List<ApiProviderProfile> = listOf(
+            defaultGeminiProfile(),
+            defaultOpenAiProfile(),
+            defaultGroqProfile(),
+            defaultMistralProfile(),
+            defaultNvidiaProfile(),
+            defaultAnthropicProfile(),
+            defaultOpenRouterProfile(),
+            defaultLocalProfile()
+        )
+
+        fun defaultOpenAiProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = DEFAULT_OPENAI_ID,
+            name = "OpenAI",
+            type = ApiProviderType.OPENAI_COMPATIBLE,
+            baseUrl = ProviderPreset.OPENAI.defaultBaseUrl,
+            voiceModels = listOf(
+                DiscoveredModel("gpt-4o-transcribe", "GPT-4o Transcribe", true, false, VoiceTransport.OPENAI_REALTIME_WS),
+                DiscoveredModel("gpt-4o-mini-transcribe", "GPT-4o Mini Transcribe", true, false, VoiceTransport.OPENAI_REALTIME_WS),
+                DiscoveredModel("whisper-1", "Whisper 1", true, false, VoiceTransport.OPENAI_AUDIO_REST)
+            ),
+            rewriteModels = listOf(
+                DiscoveredModel("gpt-4.1-mini", "GPT-4.1 Mini", false, true, null),
+                DiscoveredModel("gpt-4.1-nano", "GPT-4.1 Nano", false, true, null),
+                DiscoveredModel("gpt-4o-mini", "GPT-4o Mini", false, true, null),
+                DiscoveredModel("o4-mini", "o4-mini (Reasoning)", false, true, null)
+            )
+        )
+
+        fun defaultAnthropicProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = DEFAULT_ANTHROPIC_ID,
+            name = "Anthropic",
+            type = ApiProviderType.ANTHROPIC,
+            baseUrl = ProviderPreset.ANTHROPIC.defaultBaseUrl,
+            voiceModels = emptyList(),
+            rewriteModels = listOf(
+                DiscoveredModel("claude-haiku-4-5", "Claude Haiku 4.5 (Fast)", false, true, null),
+                DiscoveredModel("claude-sonnet-4-6", "Claude Sonnet 4.6", false, true, null),
+                DiscoveredModel("claude-3-5-haiku-latest", "Claude 3.5 Haiku", false, true, null)
+            )
+        )
+
+        fun defaultGroqProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = DEFAULT_GROQ_ID,
+            name = "Groq",
+            type = ApiProviderType.OPENAI_COMPATIBLE,
+            baseUrl = ProviderPreset.GROQ.defaultBaseUrl,
+            voiceModels = listOf(
+                DiscoveredModel("whisper-large-v3-turbo", "Whisper Large v3 Turbo", true, false, VoiceTransport.OPENAI_AUDIO_REST),
+                DiscoveredModel("whisper-large-v3", "Whisper Large v3", true, false, VoiceTransport.OPENAI_AUDIO_REST)
+            ),
+            rewriteModels = listOf(
+                DiscoveredModel("llama-3.3-70b-versatile", "Llama 3.3 70B Versatile", false, true, null),
+                DiscoveredModel("llama-3.1-8b-instant", "Llama 3.1 8B Instant", false, true, null)
+            )
+        )
+
+        fun defaultMistralProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = DEFAULT_MISTRAL_ID,
+            name = "Mistral",
+            type = ApiProviderType.OPENAI_COMPATIBLE,
+            baseUrl = ProviderPreset.MISTRAL.defaultBaseUrl,
+            voiceModels = listOf(
+                DiscoveredModel("voxtral-mini-latest", "Voxtral Mini", true, false, VoiceTransport.OPENAI_AUDIO_REST)
+            ),
+            rewriteModels = listOf(
+                DiscoveredModel("mistral-small-latest", "Mistral Small", false, true, null),
+                DiscoveredModel("ministral-8b-latest", "Ministral 8B", false, true, null)
+            )
+        )
+
+        fun defaultNvidiaProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = DEFAULT_NVIDIA_ID,
+            name = "NVIDIA NIM",
+            type = ApiProviderType.OPENAI_COMPATIBLE,
+            baseUrl = ProviderPreset.NVIDIA.defaultBaseUrl,
+            voiceModels = listOf(
+                DiscoveredModel("nvidia/parakeet-ctc-1.1b-asr", "Parakeet CTC 1.1B ASR", true, false, VoiceTransport.OPENAI_AUDIO_REST),
+                DiscoveredModel("openai/whisper-large-v3", "Whisper Large v3 (NIM)", true, false, VoiceTransport.OPENAI_AUDIO_REST)
+            ),
+            rewriteModels = listOf(
+                DiscoveredModel("meta/llama-3.3-70b-instruct", "Llama 3.3 70B (NIM)", false, true, null),
+                DiscoveredModel("mistralai/mistral-small-24b-instruct", "Mistral Small 24B (NIM)", false, true, null)
+            )
+        )
+
+        fun defaultOpenRouterProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = DEFAULT_OPENROUTER_ID,
+            name = "OpenRouter",
+            type = ApiProviderType.OPENAI_COMPATIBLE,
+            baseUrl = ProviderPreset.OPENROUTER.defaultBaseUrl,
+            voiceModels = emptyList(),
+            rewriteModels = listOf(
+                DiscoveredModel("google/gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", false, true, null),
+                DiscoveredModel("openai/gpt-4o-mini", "GPT-4o Mini", false, true, null),
+                DiscoveredModel("anthropic/claude-3.5-haiku", "Claude 3.5 Haiku", false, true, null),
+                DiscoveredModel("meta-llama/llama-3.3-70b-instruct", "Llama 3.3 70B", false, true, null)
+            )
+        )
+
+        fun defaultLocalProfile(): ApiProviderProfile = ApiProviderProfile(
+            id = LOCAL_PROVIDER_ID,
+            name = "Local (On-Device)",
+            type = ApiProviderType.LOCAL_ON_DEVICE,
+            baseUrl = "local://on-device",
+            voiceModels = LocalModelCatalog.VOICE_MODELS.map { it.toDiscoveredModel() },
+            rewriteModels = LocalModelCatalog.REWRITE_MODELS.map { it.toDiscoveredModel() },
+            allModels = LocalModelCatalog.ALL_MODELS.map { it.toDiscoveredModel() }
+        )
 
         fun defaultGeminiProfile(): ApiProviderProfile = ApiProviderProfile(
             id = DEFAULT_GEMINI_ID,

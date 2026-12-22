@@ -1,5 +1,6 @@
 package com.voiceflow.app.live
 
+import com.voiceflow.app.data.ThinkingEffort
 import com.voiceflow.app.data.TranscriptionMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,6 +10,7 @@ sealed class LiveServerEvent {
     data object SetupComplete : LiveServerEvent()
     data class InterimTranscript(val text: String) : LiveServerEvent()
     data class FinalTranscript(val text: String, val languageCode: String? = null) : LiveServerEvent()
+    data class UsageMetadata(val inputTokens: Long, val outputTokens: Long) : LiveServerEvent()
     data object TurnComplete : LiveServerEvent()
     data class GoAway(val timeLeft: String?) : LiveServerEvent()
     data object Unknown : LiveServerEvent()
@@ -39,7 +41,8 @@ object GeminiLiveProtocol {
         modelId: String,
         mode: TranscriptionMode,
         customVocabulary: List<String> = emptyList(),
-        languageCodes: List<String> = emptyList()
+        languageCodes: List<String> = emptyList(),
+        thinkingEffort: ThinkingEffort = ThinkingEffort.AUTO
     ): String {
         val normalizedModel = if (modelId.startsWith("models/")) modelId else "models/$modelId"
         val dedicatedTranscribe = isDedicatedTranscribeModel(modelId)
@@ -51,6 +54,14 @@ object GeminiLiveProtocol {
             } else {
                 // Conversational models like gemini-4-live require AUDIO response modality
                 put("responseModalities", JSONArray(listOf("AUDIO")))
+                if (thinkingEffort != ThinkingEffort.AUTO) {
+                    put(
+                        "thinkingConfig",
+                        JSONObject()
+                            .put("thinkingLevel", thinkingEffort.geminiValue)
+                            .put("includeThoughts", false)
+                    )
+                }
             }
         }
 
@@ -108,6 +119,18 @@ object GeminiLiveProtocol {
 
         root.optJSONObject("goAway")?.let { goAway ->
             events.add(LiveServerEvent.GoAway(goAway.optString("timeLeft", "").ifBlank { null }))
+        }
+
+        root.optJSONObject("usageMetadata")?.let { usage ->
+            val inputTokens = usage.optLong("promptTokenCount", 0L).coerceAtLeast(0L)
+            val outputTokens = (
+                usage.optLong("responseTokenCount", 0L) +
+                    usage.optLong("candidatesTokenCount", 0L) +
+                    usage.optLong("thoughtsTokenCount", 0L)
+                ).coerceAtLeast(0L)
+            if (inputTokens > 0L || outputTokens > 0L) {
+                events.add(LiveServerEvent.UsageMetadata(inputTokens, outputTokens))
+            }
         }
 
         root.optJSONObject("serverContent")?.let { sc ->

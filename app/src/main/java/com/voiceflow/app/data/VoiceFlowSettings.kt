@@ -8,11 +8,12 @@ import org.json.JSONArray
 
 data class VoiceFlowConfig(
     val masterEnabled: Boolean = true,
-    val providers: List<ApiProviderProfile> = listOf(ApiProviderProfile.defaultGeminiProfile()),
+    val providers: List<ApiProviderProfile> = ApiProviderProfile.defaultBuiltInProviders(),
     val activeVoiceProviderId: String = ApiProviderProfile.DEFAULT_GEMINI_ID,
     val activeVoiceModelId: String = "gemini-transcribe-live-1",
     val activeRewriteProviderId: String = ApiProviderProfile.DEFAULT_GEMINI_ID,
     val activeRewriteModelId: String = VoiceFlowSettings.DEFAULT_REWRITE_MODEL_ID,
+    val useDifferentRewriteProvider: Boolean = false,
     val transcriptionMode: TranscriptionMode = TranscriptionMode.SMART,
     val autoCorrectNonSmartPhrases: Boolean = true,
     val orbitExistingTextBehavior: OrbitExistingTextBehavior = OrbitExistingTextBehavior.REWRITE_EXISTING_OR_DICTATE,
@@ -20,7 +21,10 @@ data class VoiceFlowConfig(
     val languageCodes: List<String> = emptyList(),
     val bubbleRightSide: Boolean = true,
     val bubbleVerticalOffsetAboveImeDp: Int = 18,
-    val bubbleRestingYFraction: Float = -1f
+    val bubbleRestingYFraction: Float = -1f,
+    val usdToInrRate: Float = ModelPricingCatalog.DEFAULT_USD_TO_INR,
+    val voiceThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO,
+    val rewriteThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -85,6 +89,44 @@ class VoiceFlowSettings(private val appContext: Context) {
                 bubbleVerticalOffsetAboveImeDp = clamped,
                 bubbleRestingYFraction = clampedFraction ?: it.bubbleRestingYFraction
             )
+        }
+    }
+
+    fun setUsdToInrRate(rate: Float) {
+        val clamped = rate.coerceIn(1f, 500f)
+        update { it.copy(usdToInrRate = clamped) }
+    }
+
+    fun setVoiceThinkingEffort(effort: ThinkingEffort) {
+        update { it.copy(voiceThinkingEffort = effort) }
+    }
+
+    fun setRewriteThinkingEffort(effort: ThinkingEffort) {
+        update { it.copy(rewriteThinkingEffort = effort) }
+    }
+
+    fun setUseDifferentRewriteProvider(enabled: Boolean) {
+        update { cfg ->
+            if (!enabled) {
+                val voiceProvider = cfg.activeVoiceProvider()
+                val canShareRewrite = voiceProvider != null && voiceProvider.rewriteModels.isNotEmpty()
+                if (canShareRewrite && voiceProvider != null) {
+                    val nextModel = if (cfg.activeRewriteProviderId == voiceProvider.id && cfg.activeRewriteModelId.isNotBlank()) {
+                        cfg.activeRewriteModelId
+                    } else {
+                        voiceProvider.rewriteModels.first().id
+                    }
+                    cfg.copy(
+                        useDifferentRewriteProvider = false,
+                        activeRewriteProviderId = voiceProvider.id,
+                        activeRewriteModelId = nextModel
+                    )
+                } else {
+                    cfg.copy(useDifferentRewriteProvider = false)
+                }
+            } else {
+                cfg.copy(useDifferentRewriteProvider = true)
+            }
         }
     }
 
@@ -158,10 +200,21 @@ class VoiceFlowSettings(private val appContext: Context) {
     }
 
     fun selectActiveVoiceModel(providerId: String, modelId: String) {
-        update {
-            it.copy(
+        update { cfg ->
+            var nextRewriteProviderId = cfg.activeRewriteProviderId
+            var nextRewriteModelId = cfg.activeRewriteModelId
+            if (!cfg.useDifferentRewriteProvider) {
+                val p = cfg.providers.firstOrNull { it.id == providerId }
+                if (p != null && p.rewriteModels.isNotEmpty() && cfg.activeRewriteProviderId != providerId) {
+                    nextRewriteProviderId = providerId
+                    nextRewriteModelId = p.rewriteModels.first().id
+                }
+            }
+            cfg.copy(
                 activeVoiceProviderId = providerId,
-                activeVoiceModelId = modelId.trim()
+                activeVoiceModelId = modelId.trim(),
+                activeRewriteProviderId = nextRewriteProviderId,
+                activeRewriteModelId = nextRewriteModelId
             )
         }
     }
@@ -194,7 +247,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             }.getOrNull().orEmpty()
         } else {
             emptyList()
-        }.ifEmpty { listOf(ApiProviderProfile.defaultGeminiProfile()) }
+        }.ifEmpty { ApiProviderProfile.defaultBuiltInProviders() }
 
         val mode = runCatching {
             TranscriptionMode.valueOf(prefs.getString(KEY_TRANSCRIPTION_MODE, TranscriptionMode.SMART.name)!!)
@@ -240,15 +293,33 @@ class VoiceFlowSettings(private val appContext: Context) {
                 .apply()
         }
 
+        // Ensure all built-in providers (OpenAI, Anthropic, Groq, Mistral, NVIDIA, OpenRouter, Local) exist
+        val builtIns = ApiProviderProfile.defaultBuiltInProviders()
+        val existingIds = resolvedProviders.map { it.id }.toSet()
+        val missingBuiltIns = builtIns.filter { it.id !in existingIds }
+        if (missingBuiltIns.isNotEmpty() || resolvedProviders.any { it.id == ApiProviderProfile.LOCAL_PROVIDER_ID }) {
+            val refreshedLocal = ApiProviderProfile.defaultLocalProfile()
+            resolvedProviders = resolvedProviders.map { p ->
+                if (p.id == ApiProviderProfile.LOCAL_PROVIDER_ID) refreshedLocal else p
+            } + missingBuiltIns
+            prefs.edit()
+                .putString(KEY_PROVIDERS, JSONArray(resolvedProviders.map { it.toJson() }).toString())
+                .apply()
+        }
+
+        val activeVoiceProviderId = prefs.getString(KEY_ACTIVE_VOICE_PROVIDER, resolvedProviders.first().id)
+            ?: resolvedProviders.first().id
+        val defaultUseDiff = activeRewriteProviderId != activeVoiceProviderId
+
         return VoiceFlowConfig(
             masterEnabled = prefs.getBoolean(KEY_MASTER_ENABLED, true),
             providers = resolvedProviders,
-            activeVoiceProviderId = prefs.getString(KEY_ACTIVE_VOICE_PROVIDER, resolvedProviders.first().id)
-                ?: resolvedProviders.first().id,
+            activeVoiceProviderId = activeVoiceProviderId,
             activeVoiceModelId = prefs.getString(KEY_ACTIVE_VOICE_MODEL, "gemini-transcribe-live-1")
                 ?: "gemini-transcribe-live-1",
             activeRewriteProviderId = activeRewriteProviderId,
             activeRewriteModelId = activeRewriteModelId,
+            useDifferentRewriteProvider = prefs.getBoolean(KEY_USE_DIFFERENT_REWRITE_PROVIDER, defaultUseDiff),
             transcriptionMode = mode,
             autoCorrectNonSmartPhrases = prefs.getBoolean(KEY_AUTO_CORRECT_NON_SMART, true),
             orbitExistingTextBehavior = orbitBehavior,
@@ -256,7 +327,19 @@ class VoiceFlowSettings(private val appContext: Context) {
             languageCodes = langsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() },
             bubbleRightSide = prefs.getBoolean(KEY_BUBBLE_RIGHT_SIDE, true),
             bubbleVerticalOffsetAboveImeDp = prefs.getInt(KEY_BUBBLE_Y_OFFSET_DP, 18),
-            bubbleRestingYFraction = prefs.getFloat(KEY_BUBBLE_RESTING_Y_FRACTION, -1f)
+            bubbleRestingYFraction = prefs.getFloat(KEY_BUBBLE_RESTING_Y_FRACTION, -1f),
+            usdToInrRate = prefs.getFloat(KEY_USD_TO_INR_RATE, ModelPricingCatalog.DEFAULT_USD_TO_INR)
+                .coerceIn(1f, 500f),
+            voiceThinkingEffort = runCatching {
+                ThinkingEffort.valueOf(
+                    prefs.getString(KEY_VOICE_THINKING_EFFORT, ThinkingEffort.AUTO.name)!!
+                )
+            }.getOrDefault(ThinkingEffort.AUTO),
+            rewriteThinkingEffort = runCatching {
+                ThinkingEffort.valueOf(
+                    prefs.getString(KEY_REWRITE_THINKING_EFFORT, ThinkingEffort.AUTO.name)!!
+                )
+            }.getOrDefault(ThinkingEffort.AUTO)
         )
     }
 
@@ -269,6 +352,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putString(KEY_ACTIVE_VOICE_MODEL, config.activeVoiceModelId)
             .putString(KEY_ACTIVE_REWRITE_PROVIDER, config.activeRewriteProviderId)
             .putString(KEY_ACTIVE_REWRITE_MODEL, config.activeRewriteModelId)
+            .putBoolean(KEY_USE_DIFFERENT_REWRITE_PROVIDER, config.useDifferentRewriteProvider)
             .putString(KEY_TRANSCRIPTION_MODE, config.transcriptionMode.name)
             .putBoolean(KEY_AUTO_CORRECT_NON_SMART, config.autoCorrectNonSmartPhrases)
             .putString(KEY_ORBIT_BEHAVIOR, config.orbitExistingTextBehavior.name)
@@ -277,6 +361,9 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putBoolean(KEY_BUBBLE_RIGHT_SIDE, config.bubbleRightSide)
             .putInt(KEY_BUBBLE_Y_OFFSET_DP, config.bubbleVerticalOffsetAboveImeDp)
             .putFloat(KEY_BUBBLE_RESTING_Y_FRACTION, config.bubbleRestingYFraction)
+            .putFloat(KEY_USD_TO_INR_RATE, config.usdToInrRate)
+            .putString(KEY_VOICE_THINKING_EFFORT, config.voiceThinkingEffort.name)
+            .putString(KEY_REWRITE_THINKING_EFFORT, config.rewriteThinkingEffort.name)
             .apply()
     }
 
@@ -289,6 +376,7 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_ACTIVE_VOICE_MODEL = "active_voice_model"
         private const val KEY_ACTIVE_REWRITE_PROVIDER = "active_rewrite_provider"
         private const val KEY_ACTIVE_REWRITE_MODEL = "active_rewrite_model"
+        private const val KEY_USE_DIFFERENT_REWRITE_PROVIDER = "use_different_rewrite_provider"
         private const val KEY_MIGRATED_HELIUM_DEFAULT = "migrated_helium_rewrite_default_v1"
         private const val KEY_TRANSCRIPTION_MODE = "transcription_mode"
         private const val KEY_AUTO_CORRECT_NON_SMART = "auto_correct_non_smart"
@@ -298,5 +386,8 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_BUBBLE_RIGHT_SIDE = "bubble_right_side"
         private const val KEY_BUBBLE_Y_OFFSET_DP = "bubble_y_offset_dp"
         private const val KEY_BUBBLE_RESTING_Y_FRACTION = "bubble_resting_y_fraction"
+        private const val KEY_USD_TO_INR_RATE = "usd_to_inr_rate"
+        private const val KEY_VOICE_THINKING_EFFORT = "voice_thinking_effort"
+        private const val KEY_REWRITE_THINKING_EFFORT = "rewrite_thinking_effort"
     }
 }

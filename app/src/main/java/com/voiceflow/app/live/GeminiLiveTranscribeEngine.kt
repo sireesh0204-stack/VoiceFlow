@@ -27,6 +27,10 @@ class GeminiLiveTranscribeEngine(
 
     override val supportsLiveInterim: Boolean = true
 
+    @Volatile
+    override var lastReportedUsage: TranscriptionUsage? = null
+        private set
+
     private val lock = Any()
     private val reducer = TranscriptReducer(
         replaceOnFinal = GeminiLiveProtocol.isDedicatedTranscribeModel(config.modelId)
@@ -66,7 +70,8 @@ class GeminiLiveTranscribeEngine(
                     modelId = config.modelId,
                     mode = config.mode,
                     customVocabulary = config.customVocabulary,
-                    languageCodes = config.languageCodes
+                    languageCodes = config.languageCodes,
+                    thinkingEffort = config.thinkingEffort
                 )
                 webSocket.send(setupJson)
             }
@@ -213,6 +218,12 @@ class GeminiLiveTranscribeEngine(
                         listener?.onError("Live session expired (GoAway)")
                         completeFinalIfPending()
                     }
+                }
+                is LiveServerEvent.UsageMetadata -> {
+                    lastReportedUsage = TranscriptionUsage(
+                        inputTokens = event.inputTokens,
+                        outputTokens = event.outputTokens
+                    )
                 }
                 is LiveServerEvent.Unknown -> Unit
             }

@@ -19,8 +19,10 @@ import androidx.core.content.ContextCompat
 import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.audio.PcmAudioRecorder
+import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.TranscriptionMode
+import com.voiceflow.app.data.UsageCallType
 import com.voiceflow.app.live.TranscriptionEngine
 import com.voiceflow.app.live.TranscriptionEngineFactory
 import com.voiceflow.app.live.TranscriptionEngineListener
@@ -57,6 +59,7 @@ class DictationForegroundService : Service() {
     private var latestInterim: String = ""
     private var latestFinal: String = ""
     private var latestAmplitude: Float = 0f
+    private var sessionAudioBytes: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -128,10 +131,16 @@ class DictationForegroundService : Service() {
         val app = VoiceFlowApp.instance
         val cfg = app.settings.current
         val provider = cfg.activeVoiceProvider()
+        val isLocalVoice = provider?.type == ApiProviderType.LOCAL_ON_DEVICE
         val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
 
-        if (provider == null || apiKey.isBlank() || cfg.activeVoiceModelId.isBlank()) {
+        if (provider == null || cfg.activeVoiceModelId.isBlank() || (!isLocalVoice && apiKey.isBlank())) {
             DictationBus.showFeedback("Add API key & voice model in VoiceFlow", isError = true)
+            stopSelfSafely()
+            return
+        }
+        if (isLocalVoice && !app.localModels.isDownloaded(cfg.activeVoiceModelId)) {
+            DictationBus.showFeedback("Download your local voice model in Models tab first", isError = true)
             stopSelfSafely()
             return
         }
@@ -142,6 +151,7 @@ class DictationForegroundService : Service() {
         latestInterim = ""
         latestFinal = ""
         latestAmplitude = 0f
+        sessionAudioBytes = 0L
 
         DictationBus.emitBoxCommand(LiveBoxCommand.CaptureBaseline)
 
@@ -152,7 +162,8 @@ class DictationForegroundService : Service() {
             discoveredModel = cfg.activeVoiceModel(),
             mode = cfg.transcriptionMode,
             customVocabulary = cfg.customVocabulary,
-            languageCodes = cfg.languageCodes
+            languageCodes = cfg.languageCodes,
+            thinkingEffort = cfg.voiceThinkingEffort
         )
         activeConfig = requestConfig
         val engine = TranscriptionEngineFactory.create(app.httpClient, requestConfig)
@@ -207,6 +218,7 @@ class DictationForegroundService : Service() {
                 if (engine !== activeEngine) return@start
                 latestAmplitude = amp
                 DictationBus.liveAmplitude = amp
+                sessionAudioBytes += len.toLong()
                 engine.sendAudioPcm16k(bytes, len)
             },
             onError = { err ->
@@ -266,9 +278,19 @@ class DictationForegroundService : Service() {
 
         // FAST PATH: Live streaming dictation with no post-rewrite -> STOP INSTANTLY (0ms delay, no checkmark!)
         if (engine.supportsLiveInterim && !needsRewrite && hasLiveWords) {
+            val capturedAudioSec = sessionAudioBytes / 32_000.0
+            val capturedUsage = engine.lastReportedUsage
             DictationBus.updateState(DictationState.Idle)
             recorder.stop()
             engine.cancel()
+            app.usageStats.recordCall(
+                callType = UsageCallType.DICTATION,
+                modelId = requestConfig.modelId,
+                inputTokens = capturedUsage?.inputTokens ?: 0L,
+                outputTokens = capturedUsage?.outputTokens ?: 0L,
+                audioSeconds = capturedAudioSec,
+                usdToInrRate = cfg.usdToInrRate
+            )
             app.history.record(
                 text = liveBestText,
                 style = style,
@@ -301,6 +323,7 @@ class DictationForegroundService : Service() {
             DictationBus.updateState(DictationState.Idle)
         }
 
+        val capturedAudioSec = sessionAudioBytes / 32_000.0
         serviceScope.launch {
             try {
                 val rawTranscript = if (engine.supportsLiveInterim && hasLiveWords) {
@@ -321,12 +344,25 @@ class DictationForegroundService : Service() {
                     return@launch
                 }
 
+                val voiceUsage = engine.lastReportedUsage
+                app.usageStats.recordCall(
+                    callType = UsageCallType.DICTATION,
+                    modelId = requestConfig.modelId,
+                    inputTokens = voiceUsage?.inputTokens ?: 0L,
+                    outputTokens = voiceUsage?.outputTokens ?: 0L,
+                    audioSeconds = capturedAudioSec,
+                    usdToInrRate = cfg.usdToInrRate
+                )
+
                 val finalOutput = if (needsRewrite) {
                     val rewriteProvider = cfg.activeRewriteProvider()
+                    val isLocalRewrite = rewriteProvider?.type == ApiProviderType.LOCAL_ON_DEVICE
                     val rewriteKey = rewriteProvider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
                     val rewriteModel = cfg.activeRewriteModelId
 
-                    if (rewriteProvider != null && rewriteKey.isNotBlank() && rewriteModel.isNotBlank()) {
+                    val rewriteReady = rewriteProvider != null && rewriteModel.isNotBlank() &&
+                        (if (isLocalRewrite) app.localModels.isDownloaded(rewriteModel) else rewriteKey.isNotBlank())
+                    if (rewriteReady && rewriteProvider != null) {
                         DictationBus.updateState(
                             DictationState.Processing(
                                 style = style,
@@ -334,14 +370,24 @@ class DictationForegroundService : Service() {
                             )
                         )
                         val rewriter = PhraseRewriteService(app.httpClient)
-                        rewriter.rewrite(
+                        rewriter.rewriteWithUsage(
                             provider = rewriteProvider,
                             apiKey = rewriteKey,
                             modelId = rewriteModel,
                             inputText = rawTranscript,
                             style = style,
-                            customVocabulary = cfg.customVocabulary
-                        ).getOrElse { rawTranscript }.ifBlank { rawTranscript }
+                            customVocabulary = cfg.customVocabulary,
+                            effort = cfg.rewriteThinkingEffort
+                        ).onSuccess { outcome ->
+                            app.usageStats.recordCall(
+                                callType = UsageCallType.REWRITE,
+                                modelId = rewriteModel,
+                                inputTokens = outcome.usage.inputTokens,
+                                outputTokens = outcome.usage.outputTokens,
+                                audioSeconds = 0.0,
+                                usdToInrRate = cfg.usdToInrRate
+                            )
+                        }.getOrNull()?.text?.ifBlank { rawTranscript } ?: rawTranscript
                     } else {
                         rawTranscript
                     }
@@ -387,11 +433,17 @@ class DictationForegroundService : Service() {
         val app = VoiceFlowApp.instance
         val cfg = app.settings.current
         val rewriteProvider = cfg.activeRewriteProvider()
+        val isLocalRewrite = rewriteProvider?.type == ApiProviderType.LOCAL_ON_DEVICE
         val rewriteKey = rewriteProvider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
         val rewriteModel = cfg.activeRewriteModelId
 
-        if (rewriteProvider == null || rewriteKey.isBlank() || rewriteModel.isBlank()) {
+        if (rewriteProvider == null || rewriteModel.isBlank() || (!isLocalRewrite && rewriteKey.isBlank())) {
             DictationBus.showFeedback("Configure a rewrite model in VoiceFlow", isError = true)
+            stopSelfSafely()
+            return
+        }
+        if (isLocalRewrite && !app.localModels.isDownloaded(rewriteModel)) {
+            DictationBus.showFeedback("Download your local rewrite model in Models tab first", isError = true)
             stopSelfSafely()
             return
         }
@@ -402,15 +454,25 @@ class DictationForegroundService : Service() {
         serviceScope.launch {
             try {
                 val rewriter = PhraseRewriteService(app.httpClient)
-                val result = rewriter.rewrite(
+                val result = rewriter.rewriteWithUsage(
                     provider = rewriteProvider,
                     apiKey = rewriteKey,
                     modelId = rewriteModel,
                     inputText = trimmed,
                     style = style,
-                    customVocabulary = cfg.customVocabulary
+                    customVocabulary = cfg.customVocabulary,
+                    effort = cfg.rewriteThinkingEffort
                 )
-                result.onSuccess { rewritten ->
+                result.onSuccess { outcome ->
+                    app.usageStats.recordCall(
+                        callType = UsageCallType.REWRITE,
+                        modelId = rewriteModel,
+                        inputTokens = outcome.usage.inputTokens,
+                        outputTokens = outcome.usage.outputTokens,
+                        audioSeconds = 0.0,
+                        usdToInrRate = cfg.usdToInrRate
+                    )
+                    val rewritten = outcome.text
                     if (rewritten.isNotBlank()) {
                         app.history.record(
                             text = rewritten,
@@ -540,9 +602,14 @@ class DictationForegroundService : Service() {
             val app = VoiceFlowApp.instance
             val cfg = app.settings.current
             val provider = cfg.activeVoiceProvider()
+            val isLocalVoice = provider?.type == ApiProviderType.LOCAL_ON_DEVICE
             val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
-            if (provider == null || apiKey.isBlank() || cfg.activeVoiceModelId.isBlank()) {
+            if (provider == null || cfg.activeVoiceModelId.isBlank() || (!isLocalVoice && apiKey.isBlank())) {
                 DictationBus.showFeedback("Add API key & voice model in VoiceFlow", isError = true)
+                return
+            }
+            if (isLocalVoice && !app.localModels.isDownloaded(cfg.activeVoiceModelId)) {
+                DictationBus.showFeedback("Download your local voice model in Models tab first", isError = true)
                 return
             }
 
@@ -591,9 +658,14 @@ class DictationForegroundService : Service() {
             val app = VoiceFlowApp.instance
             val cfg = app.settings.current
             val provider = cfg.activeRewriteProvider()
+            val isLocalRewrite = provider?.type == ApiProviderType.LOCAL_ON_DEVICE
             val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
-            if (provider == null || apiKey.isBlank() || cfg.activeRewriteModelId.isBlank()) {
+            if (provider == null || cfg.activeRewriteModelId.isBlank() || (!isLocalRewrite && apiKey.isBlank())) {
                 DictationBus.showFeedback("Configure a rewrite model in VoiceFlow", isError = true)
+                return
+            }
+            if (isLocalRewrite && !app.localModels.isDownloaded(cfg.activeRewriteModelId)) {
+                DictationBus.showFeedback("Download your local rewrite model in Models tab first", isError = true)
                 return
             }
 

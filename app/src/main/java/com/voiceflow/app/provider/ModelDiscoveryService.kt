@@ -3,6 +3,7 @@ package com.voiceflow.app.provider
 import com.voiceflow.app.data.ApiProviderProfile
 import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.DiscoveredModel
+import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.VoiceTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -101,6 +102,8 @@ object ModelClassifier {
         return when (providerType) {
             ApiProviderType.GEMINI -> lower.contains("transcribe")
             ApiProviderType.OPENAI_COMPATIBLE -> TRANSCRIBE_KEYWORDS.any { lower.contains(it) }
+            ApiProviderType.ANTHROPIC -> false
+            ApiProviderType.LOCAL_ON_DEVICE -> LocalModelCatalog.VOICE_MODELS.any { it.id == lower }
         }
     }
 
@@ -112,6 +115,8 @@ object ModelClassifier {
         return when (providerType) {
             ApiProviderType.GEMINI -> FAST_GEMINI_REWRITE_KEYWORDS.any { lower.contains(it) }
             ApiProviderType.OPENAI_COMPATIBLE -> FAST_OPENAI_REWRITE_KEYWORDS.any { lower.contains(it) }
+            ApiProviderType.ANTHROPIC -> lower.contains("claude")
+            ApiProviderType.LOCAL_ON_DEVICE -> LocalModelCatalog.REWRITE_MODELS.any { it.id == lower }
         }
     }
 
@@ -274,6 +279,15 @@ class ModelDiscoveryService(private val client: OkHttpClient) {
         profile: ApiProviderProfile,
         apiKey: String
     ): Result<ModelDiscoveryResult> = withContext(Dispatchers.IO) {
+        if (profile.type == ApiProviderType.LOCAL_ON_DEVICE) {
+            return@withContext Result.success(
+                ModelDiscoveryResult(
+                    voiceModels = LocalModelCatalog.VOICE_MODELS.map { it.toDiscoveredModel() },
+                    rewriteModels = LocalModelCatalog.REWRITE_MODELS.map { it.toDiscoveredModel() },
+                    allModels = LocalModelCatalog.ALL_MODELS.map { it.toDiscoveredModel() }
+                )
+            )
+        }
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("API key is empty"))
@@ -284,7 +298,9 @@ class ModelDiscoveryService(private val client: OkHttpClient) {
         try {
             val discovered = when (profile.type) {
                 ApiProviderType.GEMINI -> fetchGeminiModels(base, trimmedKey)
+                ApiProviderType.ANTHROPIC -> fetchAnthropicModels(base, trimmedKey)
                 ApiProviderType.OPENAI_COMPATIBLE -> fetchOpenAiModels(base, trimmedKey)
+                ApiProviderType.LOCAL_ON_DEVICE -> emptyList()
             }
             Result.success(ModelClassifier.buildDiscoveryResult(discovered))
         } catch (e: Exception) {
@@ -321,6 +337,42 @@ class ModelDiscoveryService(private val client: OkHttpClient) {
         } while (!pageToken.isNullOrBlank() && pages < 5)
 
         return accumulated
+    }
+
+    private fun fetchAnthropicModels(baseUrl: String, apiKey: String): List<DiscoveredModel> {
+        val url = if (baseUrl.endsWith("/v1/models")) baseUrl else "$baseUrl/v1/models"
+        val request = Request.Builder()
+            .url(url)
+            .header("x-api-key", apiKey)
+            .header("anthropic-version", "2023-06-01")
+            .get()
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException(formatHttpError(response.code, body))
+            }
+            val root = JSONObject(body)
+            val arr = root.optJSONArray("data") ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    val display = item.optString("display_name", id).ifBlank { id }
+                    add(
+                        DiscoveredModel(
+                            id = id,
+                            displayName = display,
+                            isVoiceCapable = false,
+                            isRewriteCapable = true,
+                            voiceTransport = null
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun fetchOpenAiModels(baseUrl: String, apiKey: String): List<DiscoveredModel> {

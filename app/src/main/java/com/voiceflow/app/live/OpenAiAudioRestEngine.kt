@@ -28,6 +28,10 @@ class OpenAiAudioRestEngine(
 
     override val supportsLiveInterim: Boolean = false
 
+    @Volatile
+    override var lastReportedUsage: TranscriptionUsage? = null
+        private set
+
     private val lock = Any()
     private val pcmBuffer = ByteArrayOutputStream(160_000)
     private val cancelled = AtomicBoolean(false)
@@ -134,6 +138,10 @@ class GeminiAudioRestEngine(
 
     override val supportsLiveInterim: Boolean = false
 
+    @Volatile
+    override var lastReportedUsage: TranscriptionUsage? = null
+        private set
+
     private val lock = Any()
     private val pcmBuffer = ByteArrayOutputStream(160_000)
     private val cancelled = AtomicBoolean(false)
@@ -209,6 +217,18 @@ class GeminiAudioRestEngine(
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         throw IllegalStateException("Gemini audio HTTP ${response.code}")
+                    }
+                    runCatching {
+                        val usageMeta = JSONObject(body).optJSONObject("usageMetadata")
+                        if (usageMeta != null) {
+                            lastReportedUsage = TranscriptionUsage(
+                                inputTokens = usageMeta.optLong("promptTokenCount", 0L).coerceAtLeast(0L),
+                                outputTokens = (
+                                    usageMeta.optLong("candidatesTokenCount", 0L) +
+                                        usageMeta.optLong("thoughtsTokenCount", 0L)
+                                    ).coerceAtLeast(0L)
+                            )
+                        }
                     }
                     val text = extractGeminiResponseText(body)
                     listener?.onFinalTranscriptUpdated(text)
