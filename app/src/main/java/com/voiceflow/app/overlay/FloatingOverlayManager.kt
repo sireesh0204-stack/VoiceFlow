@@ -40,7 +40,8 @@ class FloatingOverlayManager(
     private val onOrbitStyleSelected: (RefinementStyle) -> Unit,
     private val onDoubleTapUndo: () -> Unit,
     private val onKillFloatingButton: () -> Unit,
-    private val hasExistingFieldText: () -> Boolean
+    private val hasExistingFieldText: () -> Boolean,
+    private val onOrbitOrDragStarted: () -> Unit = {}
 ) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -142,6 +143,7 @@ class FloatingOverlayManager(
             is DictationState.Connecting,
             is DictationState.Listening -> {
                 orbitTriggeredDuringGesture = true
+                onOrbitOrDragStarted()
                 openOrbitMenu()
             }
             else -> Unit
@@ -153,6 +155,16 @@ class FloatingOverlayManager(
 
     val isUserDragging: Boolean
         get() = isDragging
+
+    val currentOrbCenterY: Float
+        get() = if (currentMicScreenY > 0f) currentMicScreenY else context.resources.displayMetrics.heightPixels * 0.5f
+
+    val isOrbOnRightSide: Boolean
+        get() = settings.current.bubbleRightSide
+
+    fun setTapSummarizesMode(enabled: Boolean) {
+        overlayView?.tapSummarizesMode = enabled
+    }
 
     private fun cancelMotionLoop() {
         motionLoopRunning = false

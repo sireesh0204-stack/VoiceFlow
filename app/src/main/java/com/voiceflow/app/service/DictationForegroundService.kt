@@ -27,6 +27,7 @@ import com.voiceflow.app.live.TranscriptionEngine
 import com.voiceflow.app.live.TranscriptionEngineFactory
 import com.voiceflow.app.live.TranscriptionEngineListener
 import com.voiceflow.app.live.TranscriptionRequestConfig
+import com.voiceflow.app.provider.ArticleTextExtractor
 import com.voiceflow.app.provider.PhraseRewriteService
 import com.voiceflow.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -90,6 +91,12 @@ class DictationForegroundService : Service() {
                 val styleName = intent.getStringExtra(EXTRA_STYLE) ?: RefinementStyle.POLISH.name
                 val style = runCatching { RefinementStyle.valueOf(styleName) }.getOrDefault(RefinementStyle.POLISH)
                 rewriteExistingText(text, style)
+            }
+            ACTION_SUMMARIZE_TEXT -> {
+                val text = intent.getStringExtra(EXTRA_EXISTING_TEXT).orEmpty()
+                val sourceLabel = intent.getStringExtra(EXTRA_SOURCE_LABEL).orEmpty().ifBlank { "Text" }
+                val pageUrl = intent.getStringExtra(EXTRA_PAGE_URL)
+                summarizeTextInternal(text, sourceLabel, pageUrl)
             }
             else -> {
                 // Defensive: satisfy foreground contract if started unexpectedly via startForegroundService
@@ -500,6 +507,91 @@ class DictationForegroundService : Service() {
         }
     }
 
+    private fun summarizeTextInternal(rawText: String, sourceLabel: String, pageUrl: String? = null) {
+        promoteToForeground(title = "Summarizing ($sourceLabel)...", isMicActive = false)
+        val fallbackTrimmed = rawText.trim().take(ArticleTextExtractor.MAX_ARTICLE_CHARS)
+        val cleanUrl = pageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (fallbackTrimmed.isEmpty() && cleanUrl == null) {
+            DictationBus.emitSummaryEvent(SummaryEvent.Error("No readable text found to summarize."))
+            stopSelfSafely()
+            return
+        }
+
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        val rewriteProvider = cfg.activeRewriteProvider()
+        val isLocalRewrite = rewriteProvider?.type == ApiProviderType.LOCAL_ON_DEVICE
+        val rewriteKey = rewriteProvider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
+        val rewriteModel = cfg.activeRewriteModelId
+
+        if (rewriteProvider == null || rewriteModel.isBlank() || (!isLocalRewrite && rewriteKey.isBlank())) {
+            DictationBus.emitSummaryEvent(SummaryEvent.Error("Configure a rewrite model & API key (or download a local model) in VoiceFlow Models."))
+            stopSelfSafely()
+            return
+        }
+        if (isLocalRewrite && !app.localModels.isDownloaded(rewriteModel)) {
+            DictationBus.emitSummaryEvent(SummaryEvent.Error("Download your local rewrite model in VoiceFlow Models first."))
+            stopSelfSafely()
+            return
+        }
+
+        DictationBus.emitSummaryEvent(SummaryEvent.Loading(sourceLabel))
+        DictationBus.updateState(DictationState.Processing(RefinementStyle.SUMMARIZE, "Summarizing..."))
+
+        serviceScope.launch {
+            try {
+                // Layer 1: Direct HTTPS full-article fetch (captures everything scrolled below the fold!)
+                val fetchedArticle = if (cleanUrl != null) {
+                    ArticleTextExtractor.fetchArticleText(cleanUrl)
+                } else {
+                    null
+                }
+                val maxChars = if (isLocalRewrite) 3_200 else ArticleTextExtractor.MAX_ARTICLE_CHARS
+                val resolvedText = (fetchedArticle ?: fallbackTrimmed).trim().take(maxChars)
+                val effectiveLabel = if (!fetchedArticle.isNullOrBlank()) "Full Article" else sourceLabel
+
+                if (resolvedText.isEmpty()) {
+                    DictationBus.emitSummaryEvent(SummaryEvent.Error("Could not read article text from this page."))
+                    DictationBus.updateState(DictationState.Idle)
+                    return@launch
+                }
+
+                val rewriter = PhraseRewriteService(app.httpClient)
+                val result = rewriter.rewriteWithUsage(
+                    provider = rewriteProvider,
+                    apiKey = rewriteKey,
+                    modelId = rewriteModel,
+                    inputText = resolvedText,
+                    style = RefinementStyle.SUMMARIZE,
+                    customVocabulary = cfg.customVocabulary,
+                    effort = cfg.rewriteThinkingEffort
+                )
+                result.onSuccess { outcome ->
+                    app.usageStats.recordCall(
+                        callType = UsageCallType.REWRITE,
+                        modelId = rewriteModel,
+                        inputTokens = outcome.usage.inputTokens,
+                        outputTokens = outcome.usage.outputTokens,
+                        audioSeconds = 0.0,
+                        usdToInrRate = cfg.usdToInrRate
+                    )
+                    val summary = outcome.text.trim()
+                    if (summary.isNotEmpty()) {
+                        DictationBus.emitSummaryEvent(SummaryEvent.Result(summary, effectiveLabel))
+                    } else {
+                        DictationBus.emitSummaryEvent(SummaryEvent.Error("Empty summary returned."))
+                    }
+                    DictationBus.updateState(DictationState.Idle)
+                }.onFailure { err ->
+                    DictationBus.emitSummaryEvent(SummaryEvent.Error(err.message ?: "Summary failed"))
+                    DictationBus.updateState(DictationState.Idle)
+                }
+            } finally {
+                stopSelfSafely()
+            }
+        }
+    }
+
     private fun cancelDictation() {
         stopCurrentCaptureOnly()
         DictationBus.emitBoxCommand(LiveBoxCommand.RevertBaseline)
@@ -586,9 +678,12 @@ class DictationForegroundService : Service() {
         const val ACTION_STOP_AND_INSERT = "com.voiceflow.app.action.STOP_AND_INSERT"
         const val ACTION_CANCEL = "com.voiceflow.app.action.CANCEL"
         const val ACTION_REWRITE_EXISTING = "com.voiceflow.app.action.REWRITE_EXISTING"
+        const val ACTION_SUMMARIZE_TEXT = "com.voiceflow.app.action.SUMMARIZE_TEXT"
 
         const val EXTRA_STYLE = "extra_style"
         const val EXTRA_EXISTING_TEXT = "extra_existing_text"
+        const val EXTRA_SOURCE_LABEL = "extra_source_label"
+        const val EXTRA_PAGE_URL = "extra_page_url"
 
         /**
          * Validates mic permission & API config BEFORE calling `startForegroundService()`
@@ -676,6 +771,25 @@ class DictationForegroundService : Service() {
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure { DictationBus.showFeedback("Could not start rewrite service", isError = true) }
+        }
+
+        fun summarizeText(context: Context, text: String, sourceLabel: String, pageUrl: String? = null) {
+            val trimmed = text.trim()
+            val cleanUrl = pageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (trimmed.isEmpty() && cleanUrl == null) {
+                DictationBus.emitSummaryEvent(SummaryEvent.Error("No readable text found to summarize."))
+                return
+            }
+            val intent = Intent(context, DictationForegroundService::class.java).apply {
+                action = ACTION_SUMMARIZE_TEXT
+                putExtra(EXTRA_EXISTING_TEXT, trimmed.take(ArticleTextExtractor.MAX_ARTICLE_CHARS))
+                putExtra(EXTRA_SOURCE_LABEL, sourceLabel)
+                if (cleanUrl != null) {
+                    putExtra(EXTRA_PAGE_URL, cleanUrl)
+                }
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { DictationBus.emitSummaryEvent(SummaryEvent.Error("Could not start summary service")) }
         }
     }
 }

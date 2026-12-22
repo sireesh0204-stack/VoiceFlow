@@ -54,6 +54,12 @@ sealed class LiveBoxCommand {
     data object UndoLastRewrite : LiveBoxCommand()
 }
 
+sealed class SummaryEvent {
+    data class Loading(val sourceLabel: String) : SummaryEvent()
+    data class Result(val summaryText: String, val sourceLabel: String) : SummaryEvent()
+    data class Error(val message: String) : SummaryEvent()
+}
+
 /**
  * Process-lifetime reactive bridge connecting DictationForegroundService,
  * VoiceFlowAccessibilityService, FloatingOverlayManager, and MainActivity.
@@ -70,6 +76,9 @@ object DictationBus {
 
     private val _boxCommands = MutableSharedFlow<LiveBoxCommand>(extraBufferCapacity = 32)
     val boxCommands: SharedFlow<LiveBoxCommand> = _boxCommands.asSharedFlow()
+
+    private val _summaryEvents = MutableSharedFlow<SummaryEvent>(extraBufferCapacity = 16)
+    val summaryEvents: SharedFlow<SummaryEvent> = _summaryEvents.asSharedFlow()
 
     private val _accessibilityConnected = MutableStateFlow(false)
     val accessibilityConnected: StateFlow<Boolean> = _accessibilityConnected.asStateFlow()
@@ -146,6 +155,10 @@ object DictationBus {
 
     fun emitBoxCommand(command: LiveBoxCommand) {
         _boxCommands.tryEmit(command)
+    }
+
+    fun emitSummaryEvent(event: SummaryEvent) {
+        _summaryEvents.tryEmit(event)
     }
 
     fun setAccessibilityConnected(connected: Boolean) {

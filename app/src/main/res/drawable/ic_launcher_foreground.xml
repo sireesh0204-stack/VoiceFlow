@@ -1,0 +1,46 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle soft drop shadow under the filled pill emblem -->
+    <path
+        android:fillColor="#55040814"
+        android:pathData="M34,39 L74,39 A17,17 0 0 1 74,73 L34,73 A17,17 0 0 1 34,39 Z" />
+
+    <!-- Bold filled 3D pill emblem inside the launcher safe zone (34..74 x 37..71) -->
+    <path android:pathData="M34,37 L74,37 A17,17 0 0 1 74,71 L34,71 A17,17 0 0 1 34,37 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="28"
+                android:startY="37"
+                android:endX="80"
+                android:endY="71"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#E8F0FE" android:offset="0.65" />
+                <item android:color="#C7D9FC" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Solid filled Gemini 4-point sparkle + solid voice bars cut in rich deep royal blue -->
+    <path
+        android:fillColor="#153B9A"
+        android:pathData="M54,42.5 Q54,54 65.5,54 Q54,54 54,65.5 Q54,54 42.5,54 Q54,54 54,42.5 Z" />
+    <!-- Left voice bars (solid filled rounded capsules) -->
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M36.5,46.5 L38.5,46.5 A2,2 0 0 1 40.5,48.5 L40.5,59.5 A2,2 0 0 1 38.5,61.5 L36.5,61.5 A2,2 0 0 1 34.5,59.5 L34.5,48.5 A2,2 0 0 1 36.5,46.5 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M29.2,49.5 L30.8,49.5 A1.8,1.8 0 0 1 32.6,51.3 L32.6,56.7 A1.8,1.8 0 0 1 30.8,58.5 L29.2,58.5 A1.8,1.8 0 0 1 27.4,56.7 L27.4,51.3 A1.8,1.8 0 0 1 29.2,49.5 Z" />
+    <!-- Right voice bars (solid filled rounded capsules) -->
+    <path
+        android:fillColor="#1A56DB"
+        android:pathData="M69.5,46.5 L71.5,46.5 A2,2 0 0 1 73.5,48.5 L73.5,59.5 A2,2 0 0 1 71.5,61.5 L69.5,61.5 A2,2 0 0 1 67.5,59.5 L67.5,48.5 A2,2 0 0 1 69.5,46.5 Z" />
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M77.2,49.5 L78.8,49.5 A1.8,1.8 0 0 1 80.6,51.3 L80.6,56.7 A1.8,1.8 0 0 1 78.8,58.5 L77.2,58.5 A1.8,1.8 0 0 1 75.4,56.7 L75.4,51.3 A1.8,1.8 0 0 1 77.2,49.5 Z" />
+</vector>

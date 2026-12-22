@@ -54,6 +54,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -1149,13 +1151,13 @@ fun VoiceFlowScreen(
                                 }
                             }
 
-                            // Long-Hold 5-Tone Orbit Card (Icon-Only Google-Color Jewels, NO inner labels, NO guiding lines)
+                            // Long-Hold 5-Action Orbit Card (Polish, Pro, Casual, Summarize, Clipboard)
                             SmokedGlassSurface(
                                 cornerRadius = VoiceFlowTokens.RadiusXl,
                                 contentPadding = 16.dp
                             ) {
                                 Text(
-                                    text = "Long-Hold 5-Tone Orbit",
+                                    text = "Long-Hold 5-Action Orbit",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = VoiceFlowTokens.OnSurface
                                 )
@@ -1214,6 +1216,40 @@ fun VoiceFlowScreen(
                                             label = { Text(shortText, style = MaterialTheme.typography.labelSmall) }
                                         )
                                     }
+                                }
+
+                                Spacer(Modifier.height(10.dp))
+                                GlassHairlineDivider()
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Show in Browsers & Reading",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = VoiceFlowTokens.OnSurface
+                                        )
+                                        Text(
+                                            text = "Wake the floating orb while reading blogs so you can Summarize or open Clipboard",
+                                            fontSize = 11.sp,
+                                            color = VoiceFlowTokens.SilverMuted
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Switch(
+                                        checked = config.showInBrowsers,
+                                        onCheckedChange = { app.settings.setShowInBrowsers(it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = VoiceFlowTokens.GeminiBlueDeep,
+                                            uncheckedThumbColor = VoiceFlowTokens.SilverMuted,
+                                            uncheckedTrackColor = VoiceFlowTokens.SurfaceCardHighest,
+                                            uncheckedBorderColor = VoiceFlowTokens.OutlineVariant
+                                        )
+                                    )
                                 }
                             }
 
@@ -1685,8 +1721,8 @@ private fun ActiveModelGlanceCard(
 @Composable
 private fun GestureLegendGrid() {
     val rows = listOf(
-        Pair(Icons.Rounded.TouchApp to "Tap · Dictate", Icons.Rounded.PanToolAlt to "Hold · 5 Tones"),
-        Pair(Icons.AutoMirrored.Rounded.Undo to "2× Tap · Undo 6s", Icons.Rounded.Timelapse to "10s Idle · Fade")
+        Pair(Icons.Rounded.TouchApp to "Tap · Dictate", Icons.Rounded.PanToolAlt to "Hold · Orbit"),
+        Pair(Icons.AutoMirrored.Rounded.Undo to "2× Tap · Undo 6s", Icons.Rounded.Timelapse to "Select · Copy/Sum")
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { (left, right) ->
@@ -2573,10 +2609,15 @@ private fun OrbitJewelConstellationPreview(
                 RefinementStyle.POLISH -> Triple(VoiceFlowTokens.TonePolish, Color.White, Icons.Rounded.AutoFixHigh)
                 RefinementStyle.PROFESSIONAL -> Triple(VoiceFlowTokens.TonePro, Color.White, Icons.Rounded.Work)
                 RefinementStyle.CASUAL -> Triple(VoiceFlowTokens.ToneCasual, Color.White, Icons.Rounded.ChatBubble)
-                RefinementStyle.COMPACT -> Triple(VoiceFlowTokens.ToneCompact, VoiceFlowTokens.OnWarning, Icons.Rounded.Compress)
+                RefinementStyle.COMPACT -> Triple(VoiceFlowTokens.ToneCompact, Color.White, Icons.Rounded.Compress)
                 RefinementStyle.ELABORATE -> Triple(VoiceFlowTokens.ToneElaborate, Color.White, Icons.Rounded.UnfoldMore)
+                RefinementStyle.SUMMARIZE -> Triple(VoiceFlowTokens.ToneCompact, Color.White, Icons.AutoMirrored.Rounded.FormatListBulleted)
+                RefinementStyle.CLIPBOARD -> Triple(VoiceFlowTokens.ToneElaborate, Color.White, Icons.Rounded.ContentPaste)
                 RefinementStyle.NONE -> Triple(VoiceFlowTokens.TonePolish, Color.White, Icons.Rounded.AutoFixHigh)
             }
+            val darkGlareBrush = Brush.linearGradient(
+                colors = listOf(Color(0xFF070A12), jewelBg.copy(alpha = 0.88f), Color(0xFF0B0F1A))
+            )
             val angleDeg = 188f + (164f * idx / (styles.size - 1))
             val rad = Math.toRadians(angleDeg.toDouble())
 
@@ -2593,20 +2634,13 @@ private fun OrbitJewelConstellationPreview(
                     .scale(scale)
                     .size(40.dp)
                     .shadow(
-                        elevation = if (selected) 12.dp else 6.dp,
+                        elevation = if (selected) 16.dp else 10.dp,
                         shape = CircleShape,
                         ambientColor = jewelBg,
                         spotColor = Color.Black
                     )
                     .clip(CircleShape)
-                    .background(jewelBg)
-                    .then(
-                        if (selected) {
-                            Modifier.border(2.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.80f), CircleShape)
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .background(darkGlareBrush)
                     .clickable { onSelectStyle(style) },
                 contentAlignment = Alignment.Center
             ) {

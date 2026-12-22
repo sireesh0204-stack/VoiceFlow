@@ -1,6 +1,7 @@
 package com.voiceflow.app
 
 import android.app.Application
+import com.voiceflow.app.data.ClipboardVaultStore
 import com.voiceflow.app.data.DictationHistoryStore
 import com.voiceflow.app.data.SecureKeyStore
 import com.voiceflow.app.data.UsageStatsStore
@@ -27,6 +28,9 @@ class VoiceFlowApp : Application() {
     lateinit var localModels: LocalModelManager
         private set
 
+    lateinit var clipboardVault: ClipboardVaultStore
+        private set
+
     lateinit var httpClient: OkHttpClient
         private set
 
@@ -38,6 +42,7 @@ class VoiceFlowApp : Application() {
         history = DictationHistoryStore(this, keyStore)
         usageStats = UsageStatsStore(this, keyStore)
         localModels = LocalModelManager(this)
+        clipboardVault = ClipboardVaultStore(this, keyStore)
         httpClient = OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
             .followRedirects(false)

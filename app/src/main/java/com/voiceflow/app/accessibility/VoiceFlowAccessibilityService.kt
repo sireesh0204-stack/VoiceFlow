@@ -1,10 +1,15 @@
 package com.voiceflow.app.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -14,11 +19,14 @@ import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.OrbitExistingTextBehavior
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.overlay.FloatingOverlayManager
+import com.voiceflow.app.overlay.FloatingPanelOverlay
 import com.voiceflow.app.overlay.OverlayAnchorCalculator
+import com.voiceflow.app.provider.ArticleTextExtractor
 import com.voiceflow.app.service.DictationBus
 import com.voiceflow.app.service.DictationForegroundService
 import com.voiceflow.app.service.DictationState
 import com.voiceflow.app.service.LiveBoxCommand
+import com.voiceflow.app.service.SummaryEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,10 +64,16 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var serviceScope: CoroutineScope? = null
     private var overlayManager: FloatingOverlayManager? = null
+    private var panelOverlay: FloatingPanelOverlay? = null
     private var textInjector: TextInjector? = null
 
     private var lastEditableNode: AccessibilityNodeInfo? = null
     private var lastForegroundAppPackage: String? = null
+    private var lastImeVisible: Boolean = false
+    private var lastReadingAppActive: Boolean = false
+    private var lastSelectedText: String = ""
+    private var lastSelectionUptimeMs: Long = 0L
+    private var lastSelectionSourceNode: AccessibilityNodeInfo? = null
     private var dismissedForCurrentSession: Boolean = false
     private var dismissedPackageName: String? = null
     private var dismissedWindowId: Int = -1
@@ -77,11 +91,37 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
 
         val app = VoiceFlowApp.instance
         textInjector = TextInjector(this)
+        panelOverlay = FloatingPanelOverlay(
+            context = this,
+            clipboardVault = app.clipboardVault,
+            onCopySelection = { copyCurrentSelectionAndSave() },
+            onSummarizeSelection = { triggerSummarizeFlow() },
+            onInsertTextIntoField = { text, replaceWhole ->
+                val target = resolveEditableTargetNode()
+                val inj = textInjector
+                if (inj != null && target != null && !inj.isPasswordField(target)) {
+                    inj.commitFinal(
+                        targetNode = target,
+                        baselineText = null,
+                        baselineSelStart = -1,
+                        baselineSelEnd = -1,
+                        text = text,
+                        replaceWholeField = replaceWhole
+                    )
+                }
+            },
+            onPanelVisibilityChanged = { open ->
+                if (!open) {
+                    scheduleTypingScopeEvaluation(delayMs = 40L)
+                }
+            }
+        )
         overlayManager = FloatingOverlayManager(
             context = this,
             settings = app.settings,
             onTapStartDictation = { style ->
-                DictationForegroundService.startDictation(this, style)
+                panelOverlay?.hideAll()
+                handleSmartSingleTap(style)
             },
             onTapStopDictation = { overrideStyle ->
                 DictationForegroundService.stopAndInsert(this, overrideStyle)
@@ -98,6 +138,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
             onKillFloatingButton = {
                 // Dismiss ONLY for the current typing session (never permanently turn off masterEnabled!).
                 // The pill automatically returns when switching apps, opening a new text field, or reopening the keyboard.
+                panelOverlay?.hideAll()
+                clearTextSelection()
                 dismissedForCurrentSession = true
                 dismissedPackageName = lastForegroundAppPackage
                 dismissedWindowId = lastEditableNode?.windowId ?: -1
@@ -105,7 +147,10 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 cancelPendingHide()
             },
             hasExistingFieldText = {
-                currentFocusedFieldText().isNotBlank()
+                currentFocusedFieldText().isNotBlank() || activeSelectedText().isNotBlank()
+            },
+            onOrbitOrDragStarted = {
+                panelOverlay?.hideAll()
             }
         )
 
@@ -124,6 +169,28 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         scope.launch {
             DictationBus.boxCommands.collect { cmd ->
                 handleBoxCommand(cmd)
+            }
+        }
+
+        scope.launch {
+            DictationBus.summaryEvents.collect { evt ->
+                val orb = overlayManager
+                when (evt) {
+                    is SummaryEvent.Loading -> {
+                        panelOverlay?.showSummaryLoading(
+                            sourceLabel = evt.sourceLabel,
+                            anchorCenterY = orb?.currentOrbCenterY ?: (resources.displayMetrics.heightPixels * 0.5f),
+                            orbOnRightSide = orb?.isOrbOnRightSide ?: true,
+                            editableAvailable = resolveEditableTargetNode() != null
+                        )
+                    }
+                    is SummaryEvent.Result -> {
+                        panelOverlay?.showSummaryResult(evt.summaryText, evt.sourceLabel)
+                    }
+                    is SummaryEvent.Error -> {
+                        panelOverlay?.showSummaryError(evt.message)
+                    }
+                }
             }
         }
 
@@ -148,6 +215,14 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         val sessionBusy = DictationBus.isSessionActive() ||
             overlayManager?.isOrbitOpen == true ||
             overlayManager?.isUserDragging == true
+
+        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            handleTextSelectionEvent(event)
+            if (!sessionBusy) {
+                scheduleTypingScopeEvaluation(delayMs = 24L)
+            }
+            return
+        }
 
         if (type == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
             type == AccessibilityEvent.TYPE_VIEW_CLICKED
@@ -187,6 +262,8 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     // User switched to another app: drop stale node from the previous app and restore pill!
                     lastForegroundAppPackage = eventPkg
                     lastEditableNode = null
+                    clearTextSelection()
+                    panelOverlay?.hideAll()
                     clearSessionDismiss()
                 }
                 if (!sessionBusy) {
@@ -211,6 +288,7 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         // Keep active dictation alive on transient accessibility interrupts
         if (!DictationBus.isSessionActive()) {
+            panelOverlay?.hideAll()
             overlayManager?.hide()
         }
     }
@@ -219,6 +297,7 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         DictationBus.setAccessibilityConnected(false)
         cancelPendingScopeEval()
         cancelPendingHide()
+        panelOverlay?.hideAll()
         overlayManager?.hide()
         serviceScope?.cancel()
         serviceScope = null
@@ -431,8 +510,24 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
     }
 
     private fun handleOrbitStyleSelection(style: RefinementStyle) {
+        if (style == RefinementStyle.CLIPBOARD) {
+            val orb = overlayManager
+            panelOverlay?.showClipboardPanel(
+                anchorCenterY = orb?.currentOrbCenterY ?: (resources.displayMetrics.heightPixels * 0.5f),
+                orbOnRightSide = orb?.isOrbOnRightSide ?: true,
+                editableAvailable = resolveEditableTargetNode() != null,
+                currentSelection = activeSelectedText()
+            )
+            return
+        }
+
+        if (style == RefinementStyle.SUMMARIZE) {
+            triggerSummarizeFlow()
+            return
+        }
+
         val cfg = VoiceFlowApp.instance.settings.current
-        val existingText = currentFocusedFieldText()
+        val existingText = activeSelectedText().ifBlank { currentFocusedFieldText() }
         val shouldRewriteExisting =
             cfg.orbitExistingTextBehavior == OrbitExistingTextBehavior.REWRITE_EXISTING_OR_DICTATE &&
                 existingText.isNotBlank()
@@ -442,6 +537,208 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         } else {
             DictationForegroundService.startDictation(this, style)
         }
+    }
+
+    private fun handleTextSelectionEvent(event: AccessibilityEvent) {
+        val src = event.source
+        if (src != null && (textInjector?.isPasswordField(src) == true || isSuppressedVoiceFlowField(src))) {
+            clearTextSelection()
+            return
+        }
+        val from = event.fromIndex
+        val to = event.toIndex
+        val nodeText = src?.text?.toString()
+            ?: event.text.firstOrNull()?.toString()
+            ?: ""
+
+        val selected = when {
+            src != null && src.textSelectionStart >= 0 && src.textSelectionEnd > src.textSelectionStart &&
+                src.textSelectionEnd <= nodeText.length ->
+                nodeText.substring(src.textSelectionStart, src.textSelectionEnd).trim()
+            from >= 0 && to > from && to <= nodeText.length ->
+                nodeText.substring(from, to).trim()
+            else -> ""
+        }
+
+        if (selected.length >= 2) {
+            lastSelectedText = selected
+            lastSelectionUptimeMs = SystemClock.uptimeMillis()
+            lastSelectionSourceNode = src
+            clearSessionDismiss()
+        } else {
+            clearTextSelection()
+        }
+    }
+
+    private fun activeSelectedText(): String {
+        if (lastSelectedText.isBlank()) return ""
+        // Expire stale selection after 25s if user moved on without another selection event
+        if (SystemClock.uptimeMillis() - lastSelectionUptimeMs > 25_000L) {
+            clearTextSelection()
+            return ""
+        }
+        return lastSelectedText
+    }
+
+    private fun clearTextSelection() {
+        lastSelectedText = ""
+        lastSelectionUptimeMs = 0L
+        lastSelectionSourceNode = null
+        panelOverlay?.hideSelectionChips()
+    }
+
+    private fun copyCurrentSelectionAndSave() {
+        val text = activeSelectedText()
+        if (text.isBlank()) {
+            // Best-effort accessibility COPY fallback
+            runCatching { lastSelectionSourceNode?.performAction(AccessibilityNodeInfo.ACTION_COPY) }
+            DictationBus.showFeedback("Copied", isError = false, durationMs = 900L)
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm != null) {
+            val clip = ClipData.newPlainText("VoiceFlow", text)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            cm.setPrimaryClip(clip)
+        }
+        VoiceFlowApp.instance.clipboardVault.saveClip(text, pinned = false, source = "Selection")
+        clearTextSelection()
+        DictationBus.showFeedback("Copied & saved", isError = false, durationMs = 1000L)
+    }
+
+    private fun handleSmartSingleTap(style: RefinementStyle) {
+        if (style != RefinementStyle.NONE) {
+            DictationForegroundService.startDictation(this, style)
+            return
+        }
+        // When the soft keyboard is open, single-tap ALWAYS starts voice dictation (zero conflict with URL/search bars!)
+        if (lastImeVisible) {
+            DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+            return
+        }
+        // Keyboard closed + text highlighted -> summarize ONLY the selected text
+        if (activeSelectedText().isNotBlank()) {
+            triggerSummarizeFlow(preferFullPage = false)
+            return
+        }
+        // Keyboard closed + reading an article in Browser / Reddit / Medium / Substack -> summarize ENTIRE article
+        if (lastReadingAppActive) {
+            triggerSummarizeFlow(preferFullPage = true)
+            return
+        }
+        // Default: normal voice dictation
+        DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+    }
+
+    private fun triggerSummarizeFlow(preferFullPage: Boolean = false) {
+        val selected = activeSelectedText()
+        val editableText = if (!preferFullPage && lastImeVisible) currentFocusedFieldText() else ""
+        val browserUrl = if (selected.isBlank() && editableText.isBlank()) extractBrowserUrl() else null
+
+        val (textToSummarize, sourceLabel, pageUrl) = when {
+            selected.isNotBlank() -> Triple(selected, "Selection", null)
+            editableText.isNotBlank() -> Triple(editableText, "Draft", null)
+            else -> Triple(extractReadablePageText(), if (browserUrl != null) "Full Article" else "Page", browserUrl)
+        }
+
+        val orb = overlayManager
+        if (textToSummarize.isBlank() && pageUrl.isNullOrBlank()) {
+            panelOverlay?.showSummaryLoading(
+                sourceLabel = sourceLabel,
+                anchorCenterY = orb?.currentOrbCenterY ?: (resources.displayMetrics.heightPixels * 0.5f),
+                orbOnRightSide = orb?.isOrbOnRightSide ?: true,
+                editableAvailable = lastImeVisible && resolveEditableTargetNode() != null
+            )
+            panelOverlay?.showSummaryError("No readable article or text found on this screen. Highlight text or open an article to summarize.")
+            return
+        }
+
+        panelOverlay?.showSummaryLoading(
+            sourceLabel = sourceLabel,
+            anchorCenterY = orb?.currentOrbCenterY ?: (resources.displayMetrics.heightPixels * 0.5f),
+            orbOnRightSide = orb?.isOrbOnRightSide ?: true,
+            editableAvailable = lastImeVisible && resolveEditableTargetNode() != null
+        )
+        DictationForegroundService.summarizeText(this, textToSummarize, sourceLabel, pageUrl)
+    }
+
+    private fun extractBrowserUrl(): String? {
+        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+        val root = selectForegroundAppWindow(activeWindows)?.root ?: rootInActiveWindow ?: return null
+        val pkg = root.packageName?.toString()
+        if (!InputScopeTracker.isKnownBrowserPackage(pkg)) return null
+
+        val urlBarKeywords = listOf(
+            "url_bar",
+            "location_bar",
+            "toolbar_url",
+            "address_bar",
+            "url_field",
+            "omnibox",
+            "search_box_text"
+        )
+        var found: String? = null
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 14 || found != null) return
+            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+            if (urlBarKeywords.any { viewId.contains(it) }) {
+                val candidate = node.text?.toString() ?: node.contentDescription?.toString()
+                ArticleTextExtractor.normalizeBrowserUrl(candidate)?.let {
+                    found = it
+                    return
+                }
+            }
+            for (i in 0 until node.childCount) {
+                if (found != null) break
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return found
+    }
+
+    private fun extractReadablePageText(): String {
+        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+        val root = selectForegroundAppWindow(activeWindows)?.root ?: rootInActiveWindow ?: return ""
+        val chunks = LinkedHashSet<String>()
+        var totalChars = 0
+        val maxChars = ArticleTextExtractor.MAX_ARTICLE_CHARS
+
+        fun isUrlOrSearchChrome(node: AccessibilityNodeInfo): Boolean {
+            if (node.isEditable) return true
+            val cls = node.className?.toString()?.lowercase().orEmpty()
+            if (cls.contains("edittext")) return true
+            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            return id.contains("url_bar") ||
+                id.contains("location_bar") ||
+                id.contains("search_box") ||
+                id.contains("toolbar") ||
+                id.contains("tab_switcher")
+        }
+
+        // Walk the FULL accessibility tree (including off-screen paragraphs below the fold!),
+        // while strictly skipping password fields, URL/search bars, and tiny UI chrome.
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 42 || totalChars >= maxChars) return
+            if (textInjector?.isPasswordField(node) == true) return
+            if (isUrlOrSearchChrome(node)) return
+
+            val txt = node.text?.toString()?.trim().orEmpty()
+            if (txt.length >= 16 && !chunks.contains(txt)) {
+                chunks.add(txt)
+                totalChars += txt.length + 1
+            }
+            for (i in 0 until node.childCount) {
+                if (totalChars >= maxChars) break
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+        walk(root, 0)
+        return chunks.joinToString("\n").take(maxChars)
     }
 
     private fun currentFocusedFieldText(): String {
@@ -598,6 +895,15 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
 
         val isSuppressedField = isSuppressedVoiceFlowField(focusedEditable ?: focusedRaw)
         val isActive = DictationBus.isSessionActive() || (overlayManager?.isOrbitOpen == true)
+        val hasSelection = activeSelectedText().isNotBlank() && !isPassword && !isSuppressedField
+        val isBrowserReading = cfg.showInBrowsers &&
+            !isPassword &&
+            !isSuppressedField &&
+            topAppPkg != packageName &&
+            InputScopeTracker.isKnownReadingOrBrowserPackage(topAppPkg)
+        val isPanelOpen = panelOverlay?.isPanelOpen == true
+        lastImeVisible = imeVisible
+        lastReadingAppActive = isBrowserReading
 
         val decision = InputScopeTracker.evaluate(
             InputScopeSnapshot(
@@ -608,14 +914,29 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 isPasswordFocused = isPassword,
                 isSuppressedField = isSuppressedField,
                 isDictationOrOrbitActive = isActive,
-                dismissedForCurrentSession = dismissedForCurrentSession
+                dismissedForCurrentSession = dismissedForCurrentSession,
+                hasTextSelection = hasSelection,
+                isBrowserReadingActive = isBrowserReading,
+                isPanelOpen = isPanelOpen
             )
         )
 
+        val tapSummarizesNow = !imeVisible && (hasSelection || isBrowserReading)
         if (decision.visible) {
             cancelPendingHide()
             overlayManager?.showOrUpdate(decision.anchorImeTopPx)
+            overlayManager?.setTapSummarizesMode(tapSummarizesNow)
+            if (hasSelection && !isActive && !isPanelOpen && overlayManager?.isUserDragging != true) {
+                val orb = overlayManager
+                if (orb != null && panelOverlay?.isSelectionChipsVisible != true) {
+                    panelOverlay?.showSelectionChips(orb.currentOrbCenterY, orb.isOrbOnRightSide)
+                }
+            } else if (!hasSelection) {
+                panelOverlay?.hideSelectionChips()
+            }
         } else {
+            overlayManager?.setTapSummarizesMode(false)
+            panelOverlay?.hideSelectionChips()
             if (decision.delayHideMs <= 0L) {
                 cancelPendingHide()
                 overlayManager?.hide()

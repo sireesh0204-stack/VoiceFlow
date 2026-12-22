@@ -1,8 +1,12 @@
 package com.voiceflow.app
 
+import com.voiceflow.app.accessibility.InputScopeSnapshot
+import com.voiceflow.app.accessibility.InputScopeTracker
 import com.voiceflow.app.data.ApiProviderProfile
+import com.voiceflow.app.data.ClipboardVaultReducer
 import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.ModelPricingCatalog
+import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.ThinkingEffort
 import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.data.UsageCallRecord
@@ -12,6 +16,7 @@ import com.voiceflow.app.data.UsageTimeFilter
 import com.voiceflow.app.live.GeminiLiveProtocol
 import com.voiceflow.app.live.LiveServerEvent
 import com.voiceflow.app.local.LocalLlmRewriteEngine
+import com.voiceflow.app.provider.ArticleTextExtractor
 import com.voiceflow.app.provider.PhraseRewriteService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -137,5 +142,115 @@ class PricingAndUsageStatsTest {
             assertFalse(subtitle.contains("$"))
         }
         assertEquals("Clean text.", LocalLlmRewriteEngine.stripThinkTags("<think>hmm</think>\nClean text."))
+    }
+
+    @Test
+    fun orbitStylesContainPolishProCasualSummarizeClipboard() {
+        assertEquals(
+            listOf(
+                RefinementStyle.POLISH,
+                RefinementStyle.PROFESSIONAL,
+                RefinementStyle.CASUAL,
+                RefinementStyle.SUMMARIZE,
+                RefinementStyle.CLIPBOARD
+            ),
+            RefinementStyle.ORBIT_STYLES
+        )
+    }
+
+    @Test
+    fun clipboardVaultReducerPinsAndPreservesPinnedOnClear() {
+        var list = ClipboardVaultReducer.save(emptyList(), "First clip", pinned = false, source = "Selection", nowEpochMs = 100L)
+        list = ClipboardVaultReducer.save(list, "Second clip", pinned = true, source = "Summary", nowEpochMs = 200L)
+        list = ClipboardVaultReducer.save(list, "Third clip", pinned = false, source = "Clipboard", nowEpochMs = 300L)
+
+        // Pinned clip stays at index 0 ahead of newer unpinned clips
+        assertEquals("Second clip", list.first().text)
+        assertTrue(list.first().pinned)
+
+        // Clear unpinned preserves pinned clips only
+        val afterClear = ClipboardVaultReducer.clearUnpinned(list)
+        assertEquals(1, afterClear.size)
+        assertEquals("Second clip", afterClear.first().text)
+    }
+
+    @Test
+    fun inputScopeTrackerActivatesOnSelectionAndBrowsersButHidesOnPasswords() {
+        val onSelection = InputScopeTracker.evaluate(
+            InputScopeSnapshot(
+                masterEnabled = true,
+                imeVisible = false,
+                imeTopPx = null,
+                editableFocused = false,
+                isPasswordFocused = false,
+                isSuppressedField = false,
+                isDictationOrOrbitActive = false,
+                hasTextSelection = true
+            )
+        )
+        assertTrue(onSelection.visible)
+
+        val onBrowser = InputScopeTracker.evaluate(
+            InputScopeSnapshot(
+                masterEnabled = true,
+                imeVisible = false,
+                imeTopPx = null,
+                editableFocused = false,
+                isPasswordFocused = false,
+                isSuppressedField = false,
+                isDictationOrOrbitActive = false,
+                isBrowserReadingActive = true
+            )
+        )
+        assertTrue(onBrowser.visible)
+        assertTrue(InputScopeTracker.isKnownBrowserPackage("com.android.chrome"))
+        assertTrue(InputScopeTracker.isKnownBrowserPackage("com.brave.browser"))
+
+        val onPassword = InputScopeTracker.evaluate(
+            InputScopeSnapshot(
+                masterEnabled = true,
+                imeVisible = true,
+                imeTopPx = 1200,
+                editableFocused = true,
+                isPasswordFocused = true,
+                isSuppressedField = false,
+                isDictationOrOrbitActive = false,
+                hasTextSelection = true,
+                isBrowserReadingActive = true
+            )
+        )
+        assertFalse(onPassword.visible)
+    }
+
+    @Test
+    fun articleTextExtractorNormalizesUrlsAndCleansHtml() {
+        assertEquals("https://medium.com/some-post", ArticleTextExtractor.normalizeBrowserUrl("medium.com/some-post"))
+        assertEquals("https://www.reddit.com/r/android/comments/123", ArticleTextExtractor.normalizeBrowserUrl("https://www.reddit.com/r/android/comments/123"))
+        assertNull(ArticleTextExtractor.normalizeBrowserUrl("chrome://settings"))
+        assertNull(ArticleTextExtractor.normalizeBrowserUrl("http://insecure.example.com"))
+        assertNull(ArticleTextExtractor.normalizeBrowserUrl("search query with spaces"))
+        assertNull(ArticleTextExtractor.normalizeBrowserUrl("localhost:8080"))
+
+        val html = """
+            <html><head><title>Deep Dive &amp; Guide</title><style>body{color:red}</style></head>
+            <body>
+              <nav>Home Login Sign Up</nav>
+              <article>
+                <h1>Deep Dive &amp; Guide</h1>
+                <p>First paragraph of the article that explains the main architecture in clear detail for readers.</p>
+                <p>Second paragraph below the fold with additional context, benchmarks, and real numbers so the summary covers the entire topic from top to bottom cleanly and thoroughly.</p>
+                <p>Third concluding paragraph summarizing key recommendations and trade-offs for mobile engineers.</p>
+              </article>
+              <script>console.log('ignore me')</script>
+              <footer>Copyright 2026</footer>
+            </body></html>
+        """.trimIndent()
+        val cleaned = ArticleTextExtractor.extractCleanArticleFromHtml(html)
+        assertTrue(cleaned.contains("Deep Dive & Guide"))
+        assertTrue(cleaned.contains("below the fold"))
+        assertFalse(cleaned.contains("console.log"))
+        assertFalse(cleaned.contains("Copyright 2026"))
+        assertTrue(InputScopeTracker.isKnownReadingOrBrowserPackage("com.reddit.frontpage"))
+        assertTrue(InputScopeTracker.isKnownReadingOrBrowserPackage("com.medium.reader"))
     }
 }

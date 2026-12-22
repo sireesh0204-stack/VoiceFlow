@@ -24,7 +24,8 @@ data class VoiceFlowConfig(
     val bubbleRestingYFraction: Float = -1f,
     val usdToInrRate: Float = ModelPricingCatalog.DEFAULT_USD_TO_INR,
     val voiceThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO,
-    val rewriteThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO
+    val rewriteThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO,
+    val showInBrowsers: Boolean = true
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -103,6 +104,10 @@ class VoiceFlowSettings(private val appContext: Context) {
 
     fun setRewriteThinkingEffort(effort: ThinkingEffort) {
         update { it.copy(rewriteThinkingEffort = effort) }
+    }
+
+    fun setShowInBrowsers(enabled: Boolean) {
+        update { it.copy(showInBrowsers = enabled) }
     }
 
     fun setUseDifferentRewriteProvider(enabled: Boolean) {
@@ -339,7 +344,8 @@ class VoiceFlowSettings(private val appContext: Context) {
                 ThinkingEffort.valueOf(
                     prefs.getString(KEY_REWRITE_THINKING_EFFORT, ThinkingEffort.AUTO.name)!!
                 )
-            }.getOrDefault(ThinkingEffort.AUTO)
+            }.getOrDefault(ThinkingEffort.AUTO),
+            showInBrowsers = prefs.getBoolean(KEY_SHOW_IN_BROWSERS, true)
         )
     }
 
@@ -364,6 +370,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putFloat(KEY_USD_TO_INR_RATE, config.usdToInrRate)
             .putString(KEY_VOICE_THINKING_EFFORT, config.voiceThinkingEffort.name)
             .putString(KEY_REWRITE_THINKING_EFFORT, config.rewriteThinkingEffort.name)
+            .putBoolean(KEY_SHOW_IN_BROWSERS, config.showInBrowsers)
             .apply()
     }
 
@@ -389,5 +396,6 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_USD_TO_INR_RATE = "usd_to_inr_rate"
         private const val KEY_VOICE_THINKING_EFFORT = "voice_thinking_effort"
         private const val KEY_REWRITE_THINKING_EFFORT = "rewrite_thinking_effort"
+        private const val KEY_SHOW_IN_BROWSERS = "show_in_browsers"
     }
 }

@@ -92,6 +92,20 @@ enum class RefinementStyle(
         accentColorHex = 0xFFEA4335,
         description = "Clearer, fuller explanation without fluff",
         rewriteInstruction = "Expand this rough note into a clear, well-articulated message with natural sentence flow and helpful clarity, without inventing facts, padding with buzzwords, or using em-dashes."
+    ),
+    SUMMARIZE(
+        label = "Summarize",
+        shortCode = "SUM",
+        accentColorHex = 0xFFFBBC05,
+        description = "1-line TL;DR + crisp bullet points",
+        rewriteInstruction = "Summarize the text clearly for quick mobile reading. Output a 1-line TL;DR starting with 'TL;DR: ' on the first line, followed by 3 to 6 concise bullet points each starting with '• '. Preserve key facts, numbers, and takeaways. No markdown headers, no bold asterisks, no intro or outro."
+    ),
+    CLIPBOARD(
+        label = "Clipboard",
+        shortCode = "CLP",
+        accentColorHex = 0xFFEA4335,
+        description = "Scrollable pinned & recent clips",
+        rewriteInstruction = ""
     );
 
     companion object {
@@ -99,8 +113,8 @@ enum class RefinementStyle(
             POLISH,
             PROFESSIONAL,
             CASUAL,
-            COMPACT,
-            ELABORATE
+            SUMMARIZE,
+            CLIPBOARD
         )
     }
 }

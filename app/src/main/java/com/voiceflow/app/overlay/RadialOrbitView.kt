@@ -72,6 +72,13 @@ class RadialOrbitView(context: Context) : View(context) {
 
     var existingTextAvailable: Boolean = false
     var smartRewriteExistingEnabled: Boolean = true
+    var tapSummarizesMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
 
     var localMicCenterX: Float = 0f
     var localMicCenterY: Float = 0f
@@ -280,6 +287,21 @@ class RadialOrbitView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
     }
     private val satFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val satColorShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val satColorShadowTints = intArrayOf(
+        Color.argb(115, 66, 133, 244),  // Polish (Blue)
+        Color.argb(115, 139, 92, 246),  // Professional (Violet)
+        Color.argb(115, 52, 168, 83),   // Casual (Green)
+        Color.argb(120, 251, 188, 5),   // Summarize (Amber/Gold)
+        Color.argb(115, 234, 67, 53)    // Clipboard (Coral/Red)
+    )
+    private val satCutoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 10, 14, 24)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.8f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val satGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
@@ -301,11 +323,37 @@ class RadialOrbitView(context: Context) : View(context) {
         buildStarPathInto(mainStarPath, 0f, 0f, dp(5.5f))
         val sr = satelliteRadiusPx
         googleSatShaders = arrayOf(
-            LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#4285F4"), Color.parseColor("#1A73E8"), Color.parseColor("#60A5FA")), null, Shader.TileMode.MIRROR),
-            LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#4F46E5"), Color.parseColor("#7C3AED"), Color.parseColor("#8B5CF6")), null, Shader.TileMode.MIRROR),
-            LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#34A853"), Color.parseColor("#0F9D58"), Color.parseColor("#4ADE80")), null, Shader.TileMode.MIRROR),
-            LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#FBBC05"), Color.parseColor("#F59E0B"), Color.parseColor("#FDE047")), null, Shader.TileMode.MIRROR),
-            LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#EA4335"), Color.parseColor("#D93025"), Color.parseColor("#FB7185")), null, Shader.TileMode.MIRROR)
+            // Filled edge-to-edge color glare gradients infused with dark obsidian tone (zero outer outline)
+            LinearGradient(
+                -sr, -sr, sr, sr,
+                intArrayOf(Color.parseColor("#080D1A"), Color.parseColor("#1D4ED8"), Color.parseColor("#4285F4"), Color.parseColor("#1E3A8A")),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            ),
+            LinearGradient(
+                -sr, -sr, sr, sr,
+                intArrayOf(Color.parseColor("#0B081B"), Color.parseColor("#4F46E5"), Color.parseColor("#8B5CF6"), Color.parseColor("#312E81")),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            ),
+            LinearGradient(
+                -sr, -sr, sr, sr,
+                intArrayOf(Color.parseColor("#06130C"), Color.parseColor("#15803D"), Color.parseColor("#34A853"), Color.parseColor("#14532D")),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            ),
+            LinearGradient(
+                -sr, -sr, sr, sr,
+                intArrayOf(Color.parseColor("#170F04"), Color.parseColor("#D97706"), Color.parseColor("#FBBC05"), Color.parseColor("#78350F")),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            ),
+            LinearGradient(
+                -sr, -sr, sr, sr,
+                intArrayOf(Color.parseColor("#19080A"), Color.parseColor("#DC2626"), Color.parseColor("#EA4335"), Color.parseColor("#7F1D1D")),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP
+            )
         )
     }
 
@@ -710,22 +758,35 @@ class RadialOrbitView(context: Context) : View(context) {
         }
     }
 
-    private fun drawSoftShadow(canvas: Canvas, cx: Float, cy: Float, radius: Float, elevated: Boolean = false) {
-        val offsetY = dp(if (elevated) 5.5f else 3.5f)
-        val spread = radius * (if (elevated) 1.48f else 1.34f)
+    private fun drawSoftShadow(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        elevated: Boolean = false,
+        tintColor: Int? = null
+    ) {
+        val offsetY = dp(if (elevated) 7.5f else 5.2f)
+        val spread = radius * (if (elevated) 1.68f else 1.48f)
         shadowMatrix.setScale(spread, spread)
         shadowMatrix.postTranslate(cx, cy + offsetY)
         unitAmbientShadowShader.setLocalMatrix(shadowMatrix)
         ambientShadowPaint.shader = unitAmbientShadowShader
-        ambientShadowPaint.alpha = if (elevated) 255 else 210
+        ambientShadowPaint.alpha = if (elevated) 255 else 235
         canvas.drawCircle(cx, cy + offsetY, spread, ambientShadowPaint)
 
-        val keyR = radius * 1.12f
+        if (tintColor != null) {
+            satColorShadowPaint.color = tintColor
+            satColorShadowPaint.alpha = if (elevated) 85 else 52
+            canvas.drawCircle(cx, cy + dp(if (elevated) 4.2f else 2.8f), radius * 1.14f, satColorShadowPaint)
+        }
+
+        val keyR = radius * 1.16f
         shadowMatrix.setScale(keyR, keyR)
-        shadowMatrix.postTranslate(cx, cy + dp(2.2f))
+        shadowMatrix.postTranslate(cx, cy + dp(if (elevated) 4.2f else 2.8f))
         unitKeyShadowShader.setLocalMatrix(shadowMatrix)
         keyShadowPaint.shader = unitKeyShadowShader
-        canvas.drawCircle(cx, cy + dp(2.2f), keyR, keyShadowPaint)
+        canvas.drawCircle(cx, cy + dp(if (elevated) 4.2f else 2.8f), keyR, keyShadowPaint)
     }
 
     private fun drawGlassSpecular(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
@@ -850,11 +911,18 @@ class RadialOrbitView(context: Context) : View(context) {
             chargeArcPaint.alpha = 255
         }
 
-        // 5. Center Emblem: calm, steady, 50% smaller (ZERO wobble, ZERO end checkmark — only "!" on error)
+        // 5. Center Emblem: calm, steady, 50% smaller (ZERO wobble, ZERO end checkmark — only "!" on error).
+        // Shows a crisp bullet-summary icon when single-tap is in Reading/Selection Summarize mode!
         if (state is DictationState.Feedback && state.isError) {
             feedbackGlyphPaint.color = Color.WHITE
             canvas.drawLine(cx, cy - dp(3.8f), cx, cy + dp(1.2f), feedbackGlyphPaint)
             canvas.drawPoint(cx, cy + dp(3.8f), feedbackGlyphPaint)
+        } else if (tapSummarizesMode && !isOrbitOpen && state is DictationState.Idle) {
+            canvas.save()
+            canvas.translate(cx, cy)
+            canvas.scale(scale * 0.96f, scale * 0.96f)
+            drawModernStyleIcon(canvas, RefinementStyle.SUMMARIZE, 0f, 0f)
+            canvas.restore()
         } else {
             canvas.save()
             canvas.translate(cx, cy)
@@ -971,15 +1039,23 @@ class RadialOrbitView(context: Context) : View(context) {
             val isHovered = hoveredStyle == sat.style
             val radius = satelliteRadiusPx * satScaleSprings[i].value * bloom.coerceAtMost(1f)
 
-            drawSoftShadow(canvas, sx, sy, radius, elevated = isHovered)
+            drawSoftShadow(
+                canvas = canvas,
+                cx = sx,
+                cy = sy,
+                radius = radius,
+                elevated = isHovered,
+                tintColor = satColorShadowTints[i % satColorShadowTints.size]
+            )
 
             val shader = googleSatShaders[i % googleSatShaders.size]
-            val angle = (satAnimSec * (44f + i * 8f) + i * 40f) % 360f
+            val angle = (satAnimSec * (36f + i * 7f) + i * 48f) % 360f
             satShaderMatrix.setRotate(angle)
             satShaderMatrix.postTranslate(sx, sy)
             shader.setLocalMatrix(satShaderMatrix)
             satFillPaint.shader = shader
             canvas.drawCircle(sx, sy, radius, satFillPaint)
+            canvas.drawCircle(sx, sy, radius, grainPaint)
 
             drawGlassSpecular(canvas, sx, sy, radius)
 
@@ -997,6 +1073,8 @@ class RadialOrbitView(context: Context) : View(context) {
         if (activeHover != null && tipP > 0.05f) {
             val isLiveNow = dictationState is DictationState.Listening || dictationState is DictationState.Connecting
             val actionSuffix = when {
+                activeHover == RefinementStyle.SUMMARIZE -> "Bullet Summary"
+                activeHover == RefinementStyle.CLIPBOARD -> "Clips & Pins"
                 isLiveNow -> "Apply now"
                 existingTextAvailable && smartRewriteExistingEnabled -> "Rewrite"
                 else -> "Dictate"
@@ -1031,18 +1109,29 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawPath(polishPath, satGlyphPaint)
             }
             RefinementStyle.PROFESSIONAL -> {
-                reusableRect.set(cx - dp(7.2f), cy - dp(3.8f), cx + dp(7.2f), cy + dp(5.8f))
-                canvas.drawRoundRect(reusableRect, dp(2.2f), dp(2.2f), satGlyphPaint)
-                reusableRect.set(cx - dp(3.0f), cy - dp(6.8f), cx + dp(3.0f), cy - dp(3.8f))
-                canvas.drawRoundRect(reusableRect, dp(1.2f), dp(1.2f), satGlyphPaint)
-                canvas.drawLine(cx - dp(7.0f), cy + dp(0.6f), cx + dp(7.0f), cy + dp(0.6f), satGlyphPaint)
+                // Filled briefcase body + handle + dark clasp cutout
+                satGlyphPaint.style = Paint.Style.STROKE
+                satGlyphPaint.strokeWidth = dp(2.0f)
+                reusableRect.set(cx - dp(3.0f), cy - dp(6.8f), cx + dp(3.0f), cy - dp(3.4f))
+                canvas.drawRoundRect(reusableRect, dp(1.4f), dp(1.4f), satGlyphPaint)
+                satGlyphPaint.style = Paint.Style.FILL
+                reusableRect.set(cx - dp(7.4f), cy - dp(3.8f), cx + dp(7.4f), cy + dp(6.0f))
+                canvas.drawRoundRect(reusableRect, dp(2.4f), dp(2.4f), satGlyphPaint)
+                canvas.drawLine(cx - dp(6.8f), cy + dp(0.5f), cx + dp(6.8f), cy + dp(0.5f), satCutoutPaint)
             }
             RefinementStyle.CASUAL -> {
-                reusableRect.set(cx - dp(7.5f), cy - dp(6.2f), cx + dp(7.5f), cy + dp(4.6f))
-                canvas.drawRoundRect(reusableRect, dp(4.8f), dp(4.8f), satGlyphPaint)
-                canvas.drawLine(cx - dp(2.5f), cy + dp(4.6f), cx - dp(5.2f), cy + dp(7.6f), satGlyphPaint)
+                // Filled chat bubble + tail + dark smile cutout
+                satGlyphPaint.style = Paint.Style.FILL
+                reusableRect.set(cx - dp(7.6f), cy - dp(6.4f), cx + dp(7.6f), cy + dp(4.8f))
+                canvas.drawRoundRect(reusableRect, dp(5.0f), dp(5.0f), satGlyphPaint)
+                polishPath.reset()
+                polishPath.moveTo(cx - dp(4.5f), cy + dp(3.8f))
+                polishPath.lineTo(cx - dp(5.8f), cy + dp(7.8f))
+                polishPath.lineTo(cx - dp(0.8f), cy + dp(4.4f))
+                polishPath.close()
+                canvas.drawPath(polishPath, satGlyphPaint)
                 reusableRect.set(cx - dp(3.2f), cy - dp(2.2f), cx + dp(3.2f), cy + dp(1.8f))
-                canvas.drawArc(reusableRect, 15f, 150f, false, satGlyphPaint)
+                canvas.drawArc(reusableRect, 15f, 150f, false, satCutoutPaint)
             }
             RefinementStyle.COMPACT -> {
                 canvas.drawLine(cx - dp(7.4f), cy - dp(4.2f), cx - dp(2.2f), cy, satGlyphPaint)
@@ -1056,6 +1145,32 @@ class RadialOrbitView(context: Context) : View(context) {
                 canvas.drawLine(cx - dp(7.2f), cy + dp(5.0f), cx + dp(1.5f), cy + dp(5.0f), satGlyphPaint)
                 canvas.drawLine(cx + dp(5.2f), cy + dp(2.6f), cx + dp(5.2f), cy + dp(7.4f), satGlyphPaint)
                 canvas.drawLine(cx + dp(2.8f), cy + dp(5.0f), cx + dp(7.6f), cy + dp(5.0f), satGlyphPaint)
+            }
+            RefinementStyle.SUMMARIZE -> {
+                // Crisp filled bullet dots + solid rounded pill bars
+                satGlyphPaint.style = Paint.Style.FILL
+                val dotR = dp(1.75f)
+                val dotX = cx - dp(6.0f)
+                val barH = dp(1.35f)
+                canvas.drawCircle(dotX, cy - dp(4.8f), dotR, satGlyphPaint)
+                canvas.drawCircle(dotX, cy, dotR, satGlyphPaint)
+                canvas.drawCircle(dotX, cy + dp(4.8f), dotR, satGlyphPaint)
+                reusableRect.set(cx - dp(2.6f), cy - dp(4.8f) - barH, cx + dp(7.4f), cy - dp(4.8f) + barH)
+                canvas.drawRoundRect(reusableRect, barH, barH, satGlyphPaint)
+                reusableRect.set(cx - dp(2.6f), cy - barH, cx + dp(7.4f), cy + barH)
+                canvas.drawRoundRect(reusableRect, barH, barH, satGlyphPaint)
+                reusableRect.set(cx - dp(2.6f), cy + dp(4.8f) - barH, cx + dp(4.8f), cy + dp(4.8f) + barH)
+                canvas.drawRoundRect(reusableRect, barH, barH, satGlyphPaint)
+            }
+            RefinementStyle.CLIPBOARD -> {
+                // Solid filled clipboard board + top clasp + crisp dark line cutouts
+                satGlyphPaint.style = Paint.Style.FILL
+                reusableRect.set(cx - dp(6.4f), cy - dp(5.2f), cx + dp(6.4f), cy + dp(7.4f))
+                canvas.drawRoundRect(reusableRect, dp(2.4f), dp(2.4f), satGlyphPaint)
+                reusableRect.set(cx - dp(3.0f), cy - dp(7.6f), cx + dp(3.0f), cy - dp(3.8f))
+                canvas.drawRoundRect(reusableRect, dp(1.5f), dp(1.5f), satGlyphPaint)
+                canvas.drawLine(cx - dp(3.4f), cy - dp(0.6f), cx + dp(3.4f), cy - dp(0.6f), satCutoutPaint)
+                canvas.drawLine(cx - dp(3.4f), cy + dp(3.2f), cx + dp(1.8f), cy + dp(3.2f), satCutoutPaint)
             }
             RefinementStyle.NONE -> Unit
         }
