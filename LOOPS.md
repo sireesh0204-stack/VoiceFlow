@@ -7,3 +7,4 @@
 - `165bef1` | Panel/overlay clipping fixes + default-first model dropdowns | gate: pass | review: skipped (personal test on primary phone)
 - `d1f5c1e` | Session-only x-dismiss, multi-app switching fix, searchable transcribe/flash dropdowns, instant 0ms mic stop & zero checkmark | gate: pass | review: skipped (personal test on primary phone)
 - `0791a8e` | Smooth IME anchoring, 50% smaller icon, continuous grainy Google-color fluid aurora | gate: pass | review: skipped (personal test on primary phone)
+- `4f9687a` | Security hardening: drop SYSTEM_ALERT_WINDOW & battery perm, encrypt history AES-GCM, TLS-only, zero-backup, FLAG_SECURE | gate: pass | review: skipped (personal test on primary phone)
