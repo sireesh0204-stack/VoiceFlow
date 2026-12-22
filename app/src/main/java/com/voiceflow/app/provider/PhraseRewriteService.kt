@@ -37,17 +37,19 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         }
 
         try {
+            val validatedBase = EndpointSecurityPolicy.validateBaseUrl(provider.normalizedBaseUrl())
+                .getOrThrow()
             val systemPrompt = buildSystemPrompt(style, customVocabulary)
             val output = when (provider.type) {
                 ApiProviderType.GEMINI -> rewriteWithGemini(
-                    baseUrl = provider.normalizedBaseUrl(),
+                    baseUrl = validatedBase,
                     apiKey = apiKey.trim(),
                     modelId = modelId.trim(),
                     systemPrompt = systemPrompt,
                     inputText = cleaned
                 )
                 ApiProviderType.OPENAI_COMPATIBLE -> rewriteWithOpenAi(
-                    baseUrl = provider.normalizedBaseUrl(),
+                    baseUrl = validatedBase,
                     apiKey = apiKey.trim(),
                     modelId = modelId.trim(),
                     systemPrompt = systemPrompt,
@@ -56,7 +58,7 @@ class PhraseRewriteService(private val client: OkHttpClient) {
             }
             Result.success(cleanOutput(output))
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(IllegalStateException(EndpointSecurityPolicy.sanitizeErrorMessage(e.message, apiKey)))
         }
     }
 

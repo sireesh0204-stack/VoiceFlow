@@ -1,6 +1,7 @@
 package com.voiceflow.app.live
 
 import com.voiceflow.app.data.TranscriptionMode
+import com.voiceflow.app.provider.EndpointSecurityPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -48,7 +49,12 @@ class GeminiLiveTranscribeEngine(
 
     override fun start(listener: TranscriptionEngineListener) {
         this.listener = listener
-        val wsUrl = GeminiLiveProtocol.buildWebSocketUrl(config.provider.normalizedBaseUrl())
+        val validatedBase = EndpointSecurityPolicy.validateBaseUrl(config.provider.normalizedBaseUrl())
+            .getOrElse { err ->
+                listener.onError(EndpointSecurityPolicy.sanitizeErrorMessage(err.message, config.apiKey))
+                return
+            }
+        val wsUrl = GeminiLiveProtocol.buildWebSocketUrl(validatedBase)
         val request = Request.Builder()
             .url(wsUrl)
             .header("x-goog-api-key", config.apiKey)

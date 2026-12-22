@@ -252,7 +252,9 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                     directStreamingWorks = safeTarget != null
                 )
                 DictationBus.lastLiveDirectSucceeded = false
-                Log.d(TAG, "Captured pinned baseline len=${text.length}, targetFound=${safeTarget != null}")
+                if (com.voiceflow.app.BuildConfig.DEBUG) {
+                    Log.d(TAG, "Captured pinned baseline len=${text.length}, targetFound=${safeTarget != null}")
+                }
             }
 
             is LiveBoxCommand.UpdateLiveText -> {
@@ -288,7 +290,9 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                 } else {
                     baseline.directStreamingWorks = false
                     DictationBus.lastLiveDirectSucceeded = false
-                    Log.d(TAG, "Direct live ACTION_SET_TEXT unsupported by this box; will paste on stop")
+                    if (com.voiceflow.app.BuildConfig.DEBUG) {
+                        Log.d(TAG, "Direct live ACTION_SET_TEXT unsupported by this box; will paste on stop")
+                    }
                 }
             }
 
@@ -351,7 +355,9 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
                         replaceWholeField = cmd.replaceWholeField
                     )
                 }
-                Log.d(TAG, "CommitFinalText outcome=$outcome alreadyInBox=$alreadyInBox len=${cmd.text.length}")
+                if (com.voiceflow.app.BuildConfig.DEBUG) {
+                    Log.d(TAG, "CommitFinalText outcome=$outcome alreadyInBox=$alreadyInBox len=${cmd.text.length}")
+                }
 
                 val armedUndo = restoreCandidate != null &&
                     restoreCandidate.first.isNotBlank() &&

@@ -278,10 +278,8 @@ class ModelDiscoveryService(private val client: OkHttpClient) {
         if (trimmedKey.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("API key is empty"))
         }
-        val base = profile.normalizedBaseUrl()
-        if (!base.startsWith("http://") && !base.startsWith("https://")) {
-            return@withContext Result.failure(IllegalArgumentException("Base URL must start with https:// or http://"))
-        }
+        val base = EndpointSecurityPolicy.validateBaseUrl(profile.normalizedBaseUrl())
+            .getOrElse { return@withContext Result.failure(it) }
 
         try {
             val discovered = when (profile.type) {
@@ -290,7 +288,7 @@ class ModelDiscoveryService(private val client: OkHttpClient) {
             }
             Result.success(ModelClassifier.buildDiscoveryResult(discovered))
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(IllegalStateException(EndpointSecurityPolicy.sanitizeErrorMessage(e.message, trimmedKey)))
         }
     }
 

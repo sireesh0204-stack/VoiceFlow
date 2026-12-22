@@ -4,6 +4,7 @@ import android.app.Application
 import com.voiceflow.app.data.DictationHistoryStore
 import com.voiceflow.app.data.SecureKeyStore
 import com.voiceflow.app.data.VoiceFlowSettings
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -26,8 +27,11 @@ class VoiceFlowApp : Application() {
         instance = this
         keyStore = SecureKeyStore(this)
         settings = VoiceFlowSettings(this)
-        history = DictationHistoryStore(this)
+        history = DictationHistoryStore(this, keyStore)
         httpClient = OkHttpClient.Builder()
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

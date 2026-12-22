@@ -163,7 +163,6 @@ fun VoiceFlowScreen(
     app: VoiceFlowApp,
     permissions: PermissionStatusSnapshot,
     onRequestMic: () -> Unit,
-    onRequestOverlay: () -> Unit,
     onRequestAccessibility: () -> Unit,
     onRequestNotifications: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit
@@ -899,10 +898,9 @@ fun VoiceFlowScreen(
 
                         VoiceFlowTab.SETTINGS -> {
                             // Permissions Checklist Card (matching Stitch Settings.html)
-                            val totalPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 5 else 4
+                            val totalPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 4 else 3
                             val grantedPerms = listOfNotNull(
                                 permissions.hasMicrophone,
-                                permissions.hasOverlay,
                                 permissions.hasAccessibility,
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions.hasNotifications else null,
                                 permissions.isIgnoringBatteryOptimizations
@@ -932,15 +930,13 @@ fun VoiceFlowScreen(
 
                                 PermissionRow("Microphone", permissions.hasMicrophone, "Grant", onRequestMic)
                                 GlassHairlineDivider()
-                                PermissionRow("Display over other apps", permissions.hasOverlay, "Allow", onRequestOverlay)
-                                GlassHairlineDivider()
                                 PermissionRow("Accessibility Service", permissions.hasAccessibility, "Enable", onRequestAccessibility)
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     GlassHairlineDivider()
                                     PermissionRow("Notifications", permissions.hasNotifications, "Allow", onRequestNotifications)
                                 }
                                 GlassHairlineDivider()
-                                PermissionRow("Unrestricted Battery", permissions.isIgnoringBatteryOptimizations, "Allow", onRequestBatteryUnrestricted)
+                                PermissionRow("Battery (Optional · App Info)", permissions.isIgnoringBatteryOptimizations, "Open", onRequestBatteryUnrestricted)
 
                                 Spacer(Modifier.height(10.dp))
                                 Box(
@@ -1539,7 +1535,7 @@ private fun SetupAlertCard(
         }
         Text(
             text = buildString {
-                if (!permissionsReady) append("Enable Accessibility, Overlay & Mic permissions")
+                if (!permissionsReady) append("Enable Accessibility & Mic permissions")
                 if (!permissionsReady && !apiKeyReady) append(" · ")
                 if (!apiKeyReady) append("Save your API key")
             },

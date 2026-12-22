@@ -24,18 +24,25 @@ class SecureKeyStore(context: Context) {
             removeApiKey(providerId)
             return
         }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
-        val encoded = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
-            Base64.encodeToString(encrypted, Base64.NO_WRAP)
-        prefs.edit().putString(keyFor(providerId), encoded).apply()
+        prefs.edit().putString(keyFor(providerId), encryptString(trimmed)).apply()
     }
 
     fun getApiKey(providerId: String): String? {
         val raw = prefs.getString(keyFor(providerId), null) ?: return null
-        val parts = raw.split(":")
+        return decryptString(raw)
+    }
+
+    fun encryptString(plaintext: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(encrypted, Base64.NO_WRAP)
+    }
+
+    fun decryptString(encoded: String): String? {
+        val parts = encoded.split(":")
         if (parts.size != 2) return null
         return try {
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)

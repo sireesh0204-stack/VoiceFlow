@@ -1,6 +1,7 @@
 package com.voiceflow.app.live
 
 import com.voiceflow.app.audio.WavEncoder
+import com.voiceflow.app.provider.EndpointSecurityPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -56,7 +57,7 @@ class OpenAiAudioRestEngine(
         if (rawPcm.size < 1600) return@withContext ""
 
         val wavBytes = WavEncoder.encodePcm16MonoToWav(rawPcm, 16000)
-        val base = config.provider.normalizedBaseUrl()
+        val base = EndpointSecurityPolicy.validateBaseUrl(config.provider.normalizedBaseUrl()).getOrThrow()
         val url = if (base.endsWith("/audio/transcriptions")) base else "$base/audio/transcriptions"
 
         val bodyBuilder = MultipartBody.Builder()
@@ -165,7 +166,8 @@ class GeminiAudioRestEngine(
             WavEncoder.encodePcm16MonoToWav(rawPcm, 16000)
         )
         val modelPath = config.modelId.removePrefix("models/")
-        val url = "${config.provider.normalizedBaseUrl()}/v1beta/models/$modelPath:generateContent"
+        val validatedBase = EndpointSecurityPolicy.validateBaseUrl(config.provider.normalizedBaseUrl()).getOrThrow()
+        val url = "$validatedBase/v1beta/models/$modelPath:generateContent"
 
         val vocabHint = if (config.customVocabulary.isNotEmpty()) {
             " Favor these exact spellings when relevant: ${config.customVocabulary.take(100).joinToString(", ")}."

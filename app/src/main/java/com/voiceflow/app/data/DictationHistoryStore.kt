@@ -68,7 +68,10 @@ object HistoryReducer {
  * Persists the last 20 dictations and tone rewrites locally on-device (private SharedPreferences)
  * with 1-tap Copy and Clear All from the Home tab.
  */
-class DictationHistoryStore(context: Context) {
+class DictationHistoryStore(
+    context: Context,
+    private val keyStore: SecureKeyStore = SecureKeyStore(context)
+) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _entries = MutableStateFlow(load())
@@ -103,11 +106,30 @@ class DictationHistoryStore(context: Context) {
 
     fun clearAll() {
         _entries.value = emptyList()
-        prefs.edit().remove(KEY_HISTORY).apply()
+        prefs.edit()
+            .remove(KEY_HISTORY_ENC)
+            .remove(KEY_HISTORY_LEGACY)
+            .apply()
     }
 
     private fun load(): List<HistoryEntry> {
-        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        val encrypted = prefs.getString(KEY_HISTORY_ENC, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = keyStore.decryptString(encrypted) ?: return emptyList()
+            return parseEntriesJson(decrypted)
+        }
+
+        // One-time migration from legacy plaintext storage to AES-256-GCM encrypted storage
+        val legacyRaw = prefs.getString(KEY_HISTORY_LEGACY, null) ?: return emptyList()
+        val migrated = parseEntriesJson(legacyRaw)
+        if (migrated.isNotEmpty()) {
+            save(migrated)
+        }
+        prefs.edit().remove(KEY_HISTORY_LEGACY).apply()
+        return migrated
+    }
+
+    private fun parseEntriesJson(raw: String): List<HistoryEntry> {
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -119,12 +141,19 @@ class DictationHistoryStore(context: Context) {
     }
 
     private fun save(list: List<HistoryEntry>) {
-        val arr = JSONArray(list.map { it.toJson() })
-        prefs.edit().putString(KEY_HISTORY, arr.toString()).apply()
+        val arr = JSONArray(list.map { it.toJson() }).toString()
+        runCatching {
+            val enc = keyStore.encryptString(arr)
+            prefs.edit()
+                .putString(KEY_HISTORY_ENC, enc)
+                .remove(KEY_HISTORY_LEGACY)
+                .apply()
+        }
     }
 
     companion object {
         private const val PREFS_NAME = "voiceflow_history"
-        private const val KEY_HISTORY = "entries_json"
+        private const val KEY_HISTORY_ENC = "entries_enc"
+        private const val KEY_HISTORY_LEGACY = "entries_json"
     }
 }

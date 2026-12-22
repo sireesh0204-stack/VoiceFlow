@@ -1,12 +1,14 @@
 package com.voiceflow.app.accessibility
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -205,7 +207,7 @@ class TextInjector(private val context: Context) {
             } else {
                 cleanText
             }
-            clipboard.setPrimaryClip(ClipData.newPlainText("VoiceFlow", pastePayload))
+            clipboard.setPrimaryClip(buildSensitiveClip(pastePayload))
             if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) {
                 if (previousClip != null) {
                     mainHandler.postDelayed({
@@ -215,13 +217,23 @@ class TextInjector(private val context: Context) {
                 return InjectionOutcome.CLIPBOARD_PASTE
             }
 
-            clipboard.setPrimaryClip(ClipData.newPlainText("VoiceFlow", cleanText))
+            clipboard.setPrimaryClip(buildSensitiveClip(cleanText))
             return InjectionOutcome.COPIED_ONLY_FALLBACK
         }
 
         // Tier 3: Zero-loss clipboard fallback
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("VoiceFlow", cleanText))
+        clipboard.setPrimaryClip(buildSensitiveClip(cleanText))
         return InjectionOutcome.COPIED_ONLY_FALLBACK
+    }
+
+    private fun buildSensitiveClip(text: String): ClipData {
+        val clip = ClipData.newPlainText("VoiceFlow", text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        return clip
     }
 }

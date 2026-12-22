@@ -1,6 +1,7 @@
 package com.voiceflow.app.live
 
 import com.voiceflow.app.audio.WavEncoder
+import com.voiceflow.app.provider.EndpointSecurityPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -44,7 +45,12 @@ class OpenAiRealtimeTranscribeEngine(
 
     override fun start(listener: TranscriptionEngineListener) {
         this.listener = listener
-        val wsUrl = buildRealtimeUrl(config.provider.normalizedBaseUrl())
+        val validatedBase = EndpointSecurityPolicy.validateBaseUrl(config.provider.normalizedBaseUrl())
+            .getOrElse { err ->
+                listener.onError(EndpointSecurityPolicy.sanitizeErrorMessage(err.message, config.apiKey))
+                return
+            }
+        val wsUrl = buildRealtimeUrl(validatedBase)
         val request = Request.Builder()
             .url(wsUrl)
             .header("Authorization", "Bearer ${config.apiKey}")

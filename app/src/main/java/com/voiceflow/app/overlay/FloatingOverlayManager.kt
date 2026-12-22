@@ -7,7 +7,6 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -179,14 +178,9 @@ class FloatingOverlayManager(
         Choreographer.getInstance().removeFrameCallback(dragFrameCallback)
     }
 
-    private fun canShowOverlay(): Boolean =
-        context is AccessibilityService || Settings.canDrawOverlays(context)
+    private fun canShowOverlay(): Boolean = context is AccessibilityService
 
-    private fun overlayWindowType(): Int = when {
-        context is AccessibilityService -> WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
-    }
+    private fun overlayWindowType(): Int = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
 
     fun showOrUpdate(anchorImeTopPx: Int?) {
         if (!canShowOverlay()) return

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -33,13 +34,12 @@ import com.voiceflow.app.service.DictationBus
 
 data class PermissionStatusSnapshot(
     val hasMicrophone: Boolean = false,
-    val hasOverlay: Boolean = false,
     val hasAccessibility: Boolean = false,
     val hasNotifications: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = false
 ) {
     val allCoreGranted: Boolean
-        get() = hasMicrophone && hasOverlay && hasAccessibility
+        get() = hasMicrophone && hasAccessibility
 }
 
 class MainActivity : ComponentActivity() {
@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Prevent screenshots, screen recording, and Recents previews from capturing API keys or history
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -84,14 +86,13 @@ class MainActivity : ComponentActivity() {
                         app = VoiceFlowApp.instance,
                         permissions = permissionSnapshot,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                        onRequestOverlay = { openOverlaySettings() },
                         onRequestAccessibility = { openAccessibilitySettings() },
                         onRequestNotifications = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                         },
-                        onRequestBatteryUnrestricted = { openBatteryOptimizationSettings() }
+                        onRequestBatteryUnrestricted = { openAppBatteryInfoSettings() }
                     )
                 }
             }
@@ -126,8 +127,6 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
-        val hasOverlay = Settings.canDrawOverlays(this)
-
         val hasNotifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 this,
@@ -142,7 +141,6 @@ class MainActivity : ComponentActivity() {
 
         permissionSnapshot = PermissionStatusSnapshot(
             hasMicrophone = hasMic,
-            hasOverlay = hasOverlay,
             hasAccessibility = isAccessibilityServiceEnabled(),
             hasNotifications = hasNotifications,
             isIgnoringBatteryOptimizations = ignoringBattery
@@ -161,21 +159,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openOverlaySettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        runCatching { startActivity(intent) }
-    }
-
     private fun openAccessibilitySettings() {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         runCatching { startActivity(intent) }
     }
 
-    private fun openBatteryOptimizationSettings() {
-        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+    private fun openAppBatteryInfoSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.parse("package:$packageName")
         }
         runCatching { startActivity(intent) }.onFailure {
