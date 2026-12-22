@@ -3,6 +3,7 @@ package com.voiceflow.app.overlay
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -13,6 +14,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.graphics.Typeface
@@ -31,6 +33,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Calm, zero-allocation 120Hz 3D Gemini Blue floating pill & 5-button Google-color radial orbit:
@@ -111,9 +114,11 @@ class RadialOrbitView(context: Context) : View(context) {
     private var holdDurationMs: Long = 300L
 
     private var lastFrameNanos: Long = 0L
+    private var gradientPhaseSec: Float = 0f
     private var breathElapsedSec: Float = 0f
     private var satAnimSec: Float = 0f
     private var frameLoopActive: Boolean = false
+    private var highRateRequested: Boolean = false
 
     // Pre-allocated shadow pass tables (ZERO per-frame heap allocations at 120Hz!)
     private val shadowSpreadsNormal = floatArrayOf(dp(8.2f), dp(5.0f), dp(2.7f), dp(1.1f))
@@ -139,9 +144,11 @@ class RadialOrbitView(context: Context) : View(context) {
     private val satShaderMatrix = Matrix()
     private val shadowMatrix = Matrix()
     private val specMatrix = Matrix()
+    private val blobMatrix = Matrix()
     private val reusableRect = RectF()
     private val pillRect = RectF()
     private val shadowPillRect = RectF()
+    private val pillClipPath = Path()
     private val mainStarPath = Path()
     private val polishPath = Path()
 
@@ -178,6 +185,54 @@ class RadialOrbitView(context: Context) : View(context) {
     private var cachedTopBevelShader: LinearGradient? = null
     private var cachedBottomShadeShader: LinearGradient? = null
 
+    // API 33+ fluid domain-warped AGSL shader (compiled ONCE in init, zero per-frame allocations)
+    private val fluidAgslShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching { RuntimeShader(FLUID_PILL_AGSL) }.getOrNull()
+    } else {
+        null
+    }
+
+    // API 26-32 zero-allocation curved Google-color liquid-blob fallback shaders + cached film grain
+    private val fallbackBlueBlob = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(Color.argb(235, 37, 116, 241), Color.argb(120, 37, 116, 241), Color.argb(0, 37, 116, 241)),
+        floatArrayOf(0f, 0.52f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val fallbackGreenBlob = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(Color.argb(230, 22, 167, 93), Color.argb(115, 22, 167, 93), Color.argb(0, 22, 167, 93)),
+        floatArrayOf(0f, 0.52f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val fallbackYellowBlob = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(Color.argb(225, 244, 185, 17), Color.argb(110, 244, 185, 17), Color.argb(0, 244, 185, 17)),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val fallbackRedBlob = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(Color.argb(225, 234, 65, 56), Color.argb(110, 125, 73, 235), Color.argb(0, 125, 73, 235)),
+        floatArrayOf(0f, 0.55f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        var seed = 0x517CC1B7L
+        val pixels = IntArray(size * size)
+        for (i in pixels.indices) {
+            seed = seed * 6364136223846793005L + 1442695040888963407L
+            val lum = ((seed ushr 32) and 0xFFL).toInt()
+            pixels[i] = Color.argb(255, lum, lum, lum)
+        }
+        bmp.setPixels(pixels, 0, size, 0, 0, size, size)
+        shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        alpha = 26
+    }
+
     private val googleSatShaders: Array<LinearGradient>
 
     private val ambientShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -201,10 +256,10 @@ class RadialOrbitView(context: Context) : View(context) {
     private val emblemBitmap: Bitmap? = runCatching {
         val raw = BitmapFactory.decodeResource(context.resources, R.drawable.ic_voiceflow_emblem)
             ?: return@runCatching null
-        // Pre-bake the exact display-sized emblem + subtle drop shadow ONCE in init
-        // so 120Hz frames perform 1 single tiny GPU blit instead of 2x 256px color-filtered draws.
-        val targetPx = dp(46f).roundToInt().coerceAtLeast(32)
-        val shadowOffsetPx = dp(1.4f)
+        // Pre-bake the crisp supersampled 50%-smaller emblem + subtle drop shadow ONCE in init
+        // so 120Hz frames perform 1 single tiny GPU blit.
+        val targetPx = dp(EMBLEM_DRAW_SIZE_DP * 1.5f).roundToInt().coerceAtLeast(32)
+        val shadowOffsetPx = dp(0.9f)
         val out = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
@@ -220,7 +275,7 @@ class RadialOrbitView(context: Context) : View(context) {
 
     private val feedbackGlyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = dp(2.6f)
+        strokeWidth = dp(2.0f)
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -243,7 +298,7 @@ class RadialOrbitView(context: Context) : View(context) {
     }
 
     init {
-        buildStarPathInto(mainStarPath, 0f, 0f, dp(10.5f))
+        buildStarPathInto(mainStarPath, 0f, 0f, dp(5.5f))
         val sr = satelliteRadiusPx
         googleSatShaders = arrayOf(
             LinearGradient(-sr, -sr, sr, sr, intArrayOf(Color.parseColor("#4285F4"), Color.parseColor("#1A73E8"), Color.parseColor("#60A5FA")), null, Shader.TileMode.MIRROR),
@@ -283,6 +338,10 @@ class RadialOrbitView(context: Context) : View(context) {
             invalidate()
 
             if (needsContinuousFrames()) {
+                val needsHighRate = isHighRefreshNeeded()
+                if (needsHighRate != highRateRequested) {
+                    updateRequestedFrameRate(high = needsHighRate)
+                }
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
                 frameLoopActive = false
@@ -293,6 +352,7 @@ class RadialOrbitView(context: Context) : View(context) {
     }
 
     private fun updateRequestedFrameRate(high: Boolean) {
+        highRateRequested = high
         if (Build.VERSION.SDK_INT >= 35) {
             runCatching {
                 requestedFrameRate = if (high) {
@@ -463,7 +523,7 @@ class RadialOrbitView(context: Context) : View(context) {
         }
     }
 
-    private fun needsContinuousFrames(): Boolean {
+    private fun isHighRefreshNeeded(): Boolean {
         if (displayMode == DisplayMode.ORBIT_MENU) return true
         if (dictationState is DictationState.Connecting ||
             dictationState is DictationState.Listening ||
@@ -479,6 +539,11 @@ class RadialOrbitView(context: Context) : View(context) {
             !holdChargeSpring.isSettled
     }
 
+    private fun needsContinuousFrames(): Boolean {
+        // Keep the fluid curved background gradient running smoothly even when idle or stopped.
+        return isAttachedToWindow
+    }
+
     private fun stepPhysics(nowMs: Long, dt: Float) {
         if (dictationState is DictationState.Listening) {
             voiceGlowSpring.target = max(0f, DictationBus.liveAmplitude)
@@ -487,6 +552,13 @@ class RadialOrbitView(context: Context) : View(context) {
         listenIntensitySpring.step(dt)
         voiceGlowSpring.step(dt)
         idleOpacitySpring.step(dt)
+
+        // Independent clock: background gradient NEVER stops when mic stops.
+        gradientPhaseSec = advanceGradientPhase(
+            currentPhaseSec = gradientPhaseSec,
+            dtSec = dt,
+            activeAmount = listenIntensitySpring.value
+        )
 
         val isActive = dictationState is DictationState.Connecting ||
             dictationState is DictationState.Listening ||
@@ -578,8 +650,8 @@ class RadialOrbitView(context: Context) : View(context) {
             cx,
             cy + ry * 0.12f,
             intArrayOf(
-                Color.argb(115, 255, 255, 255),
-                Color.argb(38, 255, 255, 255),
+                Color.argb(88, 255, 255, 255),
+                Color.argb(28, 255, 255, 255),
                 Color.argb(0, 255, 255, 255)
             ),
             floatArrayOf(0f, 0.45f, 1f),
@@ -604,11 +676,12 @@ class RadialOrbitView(context: Context) : View(context) {
             cx,
             cy,
             intArrayOf(
-                Color.argb(190, 26, 115, 232),
-                Color.argb(195, 66, 133, 244),
-                Color.argb(185, 56, 189, 248),
-                Color.argb(175, 124, 58, 237),
-                Color.argb(190, 26, 115, 232)
+                Color.argb(190, 66, 133, 244),
+                Color.argb(185, 52, 168, 83),
+                Color.argb(190, 251, 188, 5),
+                Color.argb(185, 234, 67, 53),
+                Color.argb(180, 124, 58, 237),
+                Color.argb(190, 66, 133, 244)
             ),
             null
         )
@@ -729,26 +802,24 @@ class RadialOrbitView(context: Context) : View(context) {
             glowPaint.alpha = 255
         }
 
-        // 3. 3D Pill Body with untouched Gemini Live Blue gradient fill (still when idle, slow silky glide when active)
+        // 3. 3D Pill Body with continuous fluid curved gradient (NEVER stops when idle/stopped!)
         // Only show red tint on actual errors — never flash a green checkmark at the end!
-        val bodyShader = cachedOrbBodyShader!!
+        pillRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         if (state is DictationState.Feedback && state.isError) {
             micFillPaint.shader = null
             micFillPaint.color = Color.parseColor("#DC2626")
+            canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && fluidAgslShader != null) {
+            fluidAgslShader.setFloatUniform("uSize", halfW * 2f, halfH * 2f)
+            fluidAgslShader.setFloatUniform("uTime", gradientPhaseSec)
+            fluidAgslShader.setFloatUniform("uActive", activeAmt)
+            bodyMatrix.setTranslate(cx - halfW, cy - halfH)
+            fluidAgslShader.setLocalMatrix(bodyMatrix)
+            micFillPaint.shader = fluidAgslShader
+            canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
         } else {
-            if (activeAmt > 0.02f) {
-                val slowDrift = (breathWave - 0.5f) * halfW * 0.55f * activeAmt
-                bodyMatrix.setRotate((breathElapsedSec * 18f) % 360f, cx, cy)
-                bodyMatrix.postTranslate(slowDrift, -slowDrift * 0.25f)
-                bodyShader.setLocalMatrix(bodyMatrix)
-            } else {
-                bodyMatrix.reset()
-                bodyShader.setLocalMatrix(bodyMatrix)
-            }
-            micFillPaint.shader = bodyShader
+            drawCurvedBlobFallback(canvas, cx, cy, halfW, halfH, cornerR)
         }
-        pillRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
-        canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
 
         // 4. 3D Sculpted Pill Depth: bottom curvature shade + top glass cushion bevel
         canvas.save()
@@ -779,11 +850,11 @@ class RadialOrbitView(context: Context) : View(context) {
             chargeArcPaint.alpha = 255
         }
 
-        // 5. Center Emblem: calm, steady (ZERO wobble, ZERO end checkmark — only "!" on error)
+        // 5. Center Emblem: calm, steady, 50% smaller (ZERO wobble, ZERO end checkmark — only "!" on error)
         if (state is DictationState.Feedback && state.isError) {
             feedbackGlyphPaint.color = Color.WHITE
-            canvas.drawLine(cx, cy - dp(5.4f), cx, cy + dp(1.8f), feedbackGlyphPaint)
-            canvas.drawPoint(cx, cy + dp(5.6f), feedbackGlyphPaint)
+            canvas.drawLine(cx, cy - dp(3.8f), cx, cy + dp(1.2f), feedbackGlyphPaint)
+            canvas.drawPoint(cx, cy + dp(3.8f), feedbackGlyphPaint)
         } else {
             canvas.save()
             canvas.translate(cx, cy)
@@ -791,7 +862,7 @@ class RadialOrbitView(context: Context) : View(context) {
 
             val bmp = emblemBitmap
             if (bmp != null) {
-                val half = dp(23f)
+                val half = dp(EMBLEM_DRAW_SIZE_DP * 0.5f)
                 reusableRect.set(-half, -half, half, half)
                 canvas.drawBitmap(bmp, null, reusableRect, emblemBitmapPaint)
             } else {
@@ -801,6 +872,79 @@ class RadialOrbitView(context: Context) : View(context) {
             }
             canvas.restore()
         }
+    }
+
+    private fun drawCurvedBlobFallback(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        halfW: Float,
+        halfH: Float,
+        cornerR: Float
+    ) {
+        val t = gradientPhaseSec
+        canvas.save()
+        pillClipPath.reset()
+        pillClipPath.addRoundRect(pillRect, cornerR, cornerR, Path.Direction.CW)
+        canvas.clipPath(pillClipPath)
+
+        // Base deep obsidian velvet (#060910)
+        micFillPaint.shader = null
+        micFillPaint.color = Color.rgb(6, 9, 16)
+        canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
+
+        // Smoothly cycle Google colors (Blue -> Green -> Yellow -> Red/Violet) on curved Lissajous paths
+        val cycle = t * 0.34
+        val wBlue = (0.5 + 0.5 * sin(cycle * 1.0)).toFloat().coerceIn(0.15f, 1f)
+        val wGreen = (0.5 + 0.5 * sin(cycle * 1.0 + 1.57)).toFloat().coerceIn(0.15f, 1f)
+        val wYellow = (0.5 + 0.5 * sin(cycle * 1.0 + 3.14)).toFloat().coerceIn(0.15f, 1f)
+        val wRed = (0.5 + 0.5 * sin(cycle * 1.0 + 4.71)).toFloat().coerceIn(0.15f, 1f)
+
+        val r1 = halfW * 1.18f
+        val x1 = cx + sin(t * 0.85).toFloat() * halfW * 0.65f
+        val y1 = cy + cos(t * 1.15 + 0.7).toFloat() * halfH * 0.58f
+        blobMatrix.setScale(r1, r1)
+        blobMatrix.postTranslate(x1, y1)
+        fallbackBlueBlob.setLocalMatrix(blobMatrix)
+        blobPaint.shader = fallbackBlueBlob
+        blobPaint.alpha = (225 * wBlue).toInt()
+        canvas.drawCircle(x1, y1, r1, blobPaint)
+
+        val r2 = halfW * 1.12f
+        val x2 = cx + cos(t * 0.72 + 1.9).toFloat() * halfW * 0.68f
+        val y2 = cy + sin(t * 1.04 + 1.2).toFloat() * halfH * 0.55f
+        blobMatrix.setScale(r2, r2)
+        blobMatrix.postTranslate(x2, y2)
+        fallbackGreenBlob.setLocalMatrix(blobMatrix)
+        blobPaint.shader = fallbackGreenBlob
+        blobPaint.alpha = (220 * wGreen).toInt()
+        canvas.drawCircle(x2, y2, r2, blobPaint)
+
+        val r3 = halfW * 1.08f
+        val x3 = cx + sin(t * 0.61 + 3.4).toFloat() * halfW * 0.60f
+        val y3 = cy + cos(t * 0.90 + 2.7).toFloat() * halfH * 0.56f
+        blobMatrix.setScale(r3, r3)
+        blobMatrix.postTranslate(x3, y3)
+        fallbackYellowBlob.setLocalMatrix(blobMatrix)
+        blobPaint.shader = fallbackYellowBlob
+        blobPaint.alpha = (210 * wYellow).toInt()
+        canvas.drawCircle(x3, y3, r3, blobPaint)
+
+        val r4 = halfW * 1.08f
+        val x4 = cx + cos(t * 0.68 + 4.8).toFloat() * halfW * 0.58f
+        val y4 = cy + sin(t * 0.96 + 4.1).toFloat() * halfH * 0.54f
+        blobMatrix.setScale(r4, r4)
+        blobMatrix.postTranslate(x4, y4)
+        fallbackRedBlob.setLocalMatrix(blobMatrix)
+        blobPaint.shader = fallbackRedBlob
+        blobPaint.alpha = (215 * wRed).toInt()
+        canvas.drawCircle(x4, y4, r4, blobPaint)
+
+        blobPaint.alpha = 255
+        // Subtle tactile film grain overlay
+        canvas.drawRoundRect(pillRect, cornerR, cornerR, grainPaint)
+
+        canvas.restore()
     }
 
     private fun buildStarPathInto(path: Path, cx: Float, cy: Float, radius: Float) {
@@ -921,6 +1065,83 @@ class RadialOrbitView(context: Context) : View(context) {
         const val BREATH_CYCLE_SEC = 8.0f // 4s smooth inhale + 4s smooth exhale
         const val IDLE_DIM_DELAY_MS = 10_000L
         const val IDLE_TRANSLUCENT_ALPHA = 0.34f
+        const val EMBLEM_DRAW_SIZE_DP = 23f // 50% smaller center emblem
+        const val IDLE_GRADIENT_FLOW_SPEED = 0.72f
+        const val ACTIVE_GRADIENT_FLOW_SPEED = 1.25f
+
+        private const val FLUID_PILL_AGSL = """
+            uniform float2 uSize;
+            uniform float uTime;
+            uniform float uActive;
+
+            float grainHash(float2 p) {
+                float3 p3 = fract(float3(p.xyx) * 0.1031);
+                p3 += dot(p3, p3.yzx + 33.33);
+                return fract((p3.x + p3.y) * p3.z);
+            }
+
+            half3 googlePalette(float phase) {
+                float idx = mod(phase, 5.0);
+                half3 cBlue = half3(0.145, 0.455, 0.945);
+                half3 cGreen = half3(0.085, 0.655, 0.365);
+                half3 cYellow = half3(0.955, 0.725, 0.065);
+                half3 cRed = half3(0.915, 0.255, 0.220);
+                half3 cViolet = half3(0.490, 0.285, 0.920);
+
+                if (idx < 1.0) return mix(cBlue, cGreen, smoothstep(0.0, 1.0, idx));
+                if (idx < 2.0) return mix(cGreen, cYellow, smoothstep(0.0, 1.0, idx - 1.0));
+                if (idx < 3.0) return mix(cYellow, cRed, smoothstep(0.0, 1.0, idx - 2.0));
+                if (idx < 4.0) return mix(cRed, cViolet, smoothstep(0.0, 1.0, idx - 3.0));
+                return mix(cViolet, cBlue, smoothstep(0.0, 1.0, idx - 4.0));
+            }
+
+            half4 main(float2 fragCoord) {
+                float2 uv = fragCoord / max(uSize, float2(1.0));
+                float2 p = uv * 2.0 - 1.0;
+                float aspect = uSize.x / max(uSize.y, 1.0);
+                p.x *= aspect;
+
+                float t = uTime;
+
+                // Domain-warped organic S-curves matching the fluid Gemini aurora
+                float2 q = p;
+                q.x += 0.42 * sin(p.y * 2.1 + t * 0.75) + 0.20 * cos(p.x * 1.6 - t * 0.55);
+                q.y += 0.38 * cos(p.x * 1.9 - t * 0.68) + 0.18 * sin(p.y * 2.3 + t * 0.60);
+
+                float cycle = t * 0.34;
+                half3 cPrimary = googlePalette(cycle);
+                half3 cSecondary = googlePalette(cycle + 1.15);
+                half3 cAccent = googlePalette(cycle + 2.35);
+
+                // Billowing curved aurora plumes drifting over a deep obsidian velvet base
+                float2 p1 = float2(0.88 * sin(t * 0.54), 0.52 * cos(t * 0.71));
+                float2 p2 = float2(0.92 * cos(t * 0.46 + 2.0), 0.48 * sin(t * 0.63 + 1.1));
+                float2 p3 = float2(0.74 * sin(t * 0.39 + 4.1), 0.46 * sin(t * 0.59 + 2.7));
+
+                float b1 = exp(-dot(q - p1, q - p1) * 0.92);
+                float b2 = exp(-dot(q - p2, q - p2) * 1.05);
+                float b3 = exp(-dot(q - p3, q - p3) * 1.25);
+
+                half3 obsidian = half3(0.025, 0.035, 0.065);
+                half3 col = obsidian;
+                col = mix(col, cPrimary, clamp(b1 * 0.95, 0.0, 1.0));
+                col = mix(col, cSecondary, clamp(b2 * 0.85, 0.0, 1.0));
+                col = mix(col, cAccent, clamp(b3 * 0.55, 0.0, 1.0));
+
+                // Soft curved silk highlight ridge gently lifted when listening/active
+                float ribbon = exp(-pow(q.y - 0.36 * sin(q.x * 1.75 + t * 0.85), 2.0) * 5.0);
+                float auroraEnergy = clamp(b1 + b2 * 0.8 + b3 * 0.5, 0.0, 1.0);
+                col += cPrimary * half(ribbon * (0.10 + 0.08 * uActive));
+
+                // Anti-banded fine stippled film grain
+                float fineGrain = grainHash(floor(fragCoord * 0.85)) - 0.5;
+                float softGrain = grainHash(floor(fragCoord * 0.42) + 17.3) - 0.5;
+                float grain = fineGrain * 0.65 + softGrain * 0.35;
+                col += half3(grain) * half(0.085 + 0.055 * auroraEnergy);
+
+                return half4(clamp(col, 0.0, 1.0), 1.0);
+            }
+        """
 
         /**
          * Pure JVM-testable 8-second sinusoidal breath curve:
@@ -929,6 +1150,18 @@ class RadialOrbitView(context: Context) : View(context) {
         fun computeBreathFactor(elapsedSeconds: Float): Float {
             return ((1.0 - cos(2.0 * PI * (elapsedSeconds / BREATH_CYCLE_SEC))) * 0.5).toFloat()
                 .coerceIn(0f, 1f)
+        }
+
+        /**
+         * Pure JVM-testable continuous phase advance for the fluid pill background gradient.
+         * Keeps flowing uninterrupted when idle/stopped (activeAmount == 0f) and smoothly
+         * accelerates when actively listening/processing.
+         */
+        fun advanceGradientPhase(currentPhaseSec: Float, dtSec: Float, activeAmount: Float): Float {
+            val clampedActive = activeAmount.coerceIn(0f, 1f)
+            val speed = IDLE_GRADIENT_FLOW_SPEED +
+                (ACTIVE_GRADIENT_FLOW_SPEED - IDLE_GRADIENT_FLOW_SPEED) * clampedActive
+            return (currentPhaseSec + dtSec.coerceIn(0f, 0.05f) * speed) % 10_000f
         }
     }
 }

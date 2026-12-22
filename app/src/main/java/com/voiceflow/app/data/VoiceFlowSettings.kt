@@ -19,7 +19,8 @@ data class VoiceFlowConfig(
     val customVocabulary: List<String> = emptyList(),
     val languageCodes: List<String> = emptyList(),
     val bubbleRightSide: Boolean = true,
-    val bubbleVerticalOffsetAboveImeDp: Int = 18
+    val bubbleVerticalOffsetAboveImeDp: Int = 18,
+    val bubbleRestingYFraction: Float = -1f
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -71,12 +72,18 @@ class VoiceFlowSettings(private val appContext: Context) {
         update { it.copy(languageCodes = cleaned) }
     }
 
-    fun setBubblePosition(rightSide: Boolean, verticalOffsetAboveImeDp: Int) {
+    fun setBubblePosition(
+        rightSide: Boolean,
+        verticalOffsetAboveImeDp: Int,
+        restingYFraction: Float? = null
+    ) {
         val clamped = verticalOffsetAboveImeDp.coerceIn(6, 260)
+        val clampedFraction = restingYFraction?.coerceIn(0.12f, 0.88f)
         update {
             it.copy(
                 bubbleRightSide = rightSide,
-                bubbleVerticalOffsetAboveImeDp = clamped
+                bubbleVerticalOffsetAboveImeDp = clamped,
+                bubbleRestingYFraction = clampedFraction ?: it.bubbleRestingYFraction
             )
         }
     }
@@ -248,7 +255,8 @@ class VoiceFlowSettings(private val appContext: Context) {
             customVocabulary = vocabRaw.split("\n").map { it.trim() }.filter { it.isNotEmpty() },
             languageCodes = langsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() },
             bubbleRightSide = prefs.getBoolean(KEY_BUBBLE_RIGHT_SIDE, true),
-            bubbleVerticalOffsetAboveImeDp = prefs.getInt(KEY_BUBBLE_Y_OFFSET_DP, 18)
+            bubbleVerticalOffsetAboveImeDp = prefs.getInt(KEY_BUBBLE_Y_OFFSET_DP, 18),
+            bubbleRestingYFraction = prefs.getFloat(KEY_BUBBLE_RESTING_Y_FRACTION, -1f)
         )
     }
 
@@ -268,6 +276,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putString(KEY_LANGUAGE_CODES, config.languageCodes.joinToString(","))
             .putBoolean(KEY_BUBBLE_RIGHT_SIDE, config.bubbleRightSide)
             .putInt(KEY_BUBBLE_Y_OFFSET_DP, config.bubbleVerticalOffsetAboveImeDp)
+            .putFloat(KEY_BUBBLE_RESTING_Y_FRACTION, config.bubbleRestingYFraction)
             .apply()
     }
 
@@ -288,5 +297,6 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_LANGUAGE_CODES = "language_codes"
         private const val KEY_BUBBLE_RIGHT_SIDE = "bubble_right_side"
         private const val KEY_BUBBLE_Y_OFFSET_DP = "bubble_y_offset_dp"
+        private const val KEY_BUBBLE_RESTING_Y_FRACTION = "bubble_resting_y_fraction"
     }
 }

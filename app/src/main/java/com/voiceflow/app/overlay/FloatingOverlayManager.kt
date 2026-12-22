@@ -69,13 +69,16 @@ class FloatingOverlayManager(
     private var lastAppliedW = Int.MIN_VALUE
     private var lastAppliedH = Int.MIN_VALUE
 
-    // VSYNC-coalesced drag & 120Hz spring edge-snap state (eliminates 240Hz WindowManager IPC flood!)
+    // VSYNC-coalesced drag & 120Hz critically-damped spring motion (eliminates jagged IME jumps!)
     private var pendingDragX = 0
     private var pendingDragY = 0
     private var dragFramePending = false
     private val snapSpringX = SpringValue(initial = 0f, stiffness = 390f, dampingRatio = 0.78f)
-    private var snapLoopRunning = false
-    private var lastSnapFrameNanos = 0L
+    private val anchorSpringY = SpringValue(initial = 0f, stiffness = 220f, dampingRatio = 0.96f)
+    private var motionLoopRunning = false
+    private var lastMotionFrameNanos = 0L
+    private var pendingImeAnchorRunnable: Runnable? = null
+    private var pendingImeTopPx: Int? = null
 
     private val dragFrameCallback = Choreographer.FrameCallback {
         dragFramePending = false
@@ -89,35 +92,35 @@ class FloatingOverlayManager(
         updateLayoutIfChanged(view, params)
     }
 
-    private val snapFrameCallback = object : Choreographer.FrameCallback {
+    private val motionFrameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             val view = overlayView
             val params = layoutParams
-            if (!snapLoopRunning || !isAttached || view == null || params == null ||
+            if (!motionLoopRunning || !isAttached || view == null || params == null ||
                 view.displayMode != RadialOrbitView.DisplayMode.COMPACT_ORB
             ) {
-                snapLoopRunning = false
-                lastSnapFrameNanos = 0L
+                motionLoopRunning = false
+                lastMotionFrameNanos = 0L
                 return
             }
-            val dt = if (lastSnapFrameNanos == 0L) {
+            val dt = if (lastMotionFrameNanos == 0L) {
                 0.008333f
             } else {
-                ((frameTimeNanos - lastSnapFrameNanos) / 1_000_000_000f).coerceIn(0.002f, 0.04f)
+                ((frameTimeNanos - lastMotionFrameNanos) / 1_000_000_000f).coerceIn(0.002f, 0.04f)
             }
-            lastSnapFrameNanos = frameTimeNanos
+            lastMotionFrameNanos = frameTimeNanos
 
-            val nextX = snapSpringX.step(dt).roundToInt()
-            params.x = nextX
+            params.x = snapSpringX.step(dt).roundToInt()
+            params.y = anchorSpringY.step(dt).roundToInt()
             currentMicScreenX = params.x + params.width / 2f
             currentMicScreenY = params.y + params.height / 2f
             updateLayoutIfChanged(view, params)
 
-            if (!snapSpringX.isSettled) {
+            if (!snapSpringX.isSettled || !anchorSpringY.isSettled) {
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
-                snapLoopRunning = false
-                lastSnapFrameNanos = 0L
+                motionLoopRunning = false
+                lastMotionFrameNanos = 0L
             }
         }
     }
@@ -152,10 +155,23 @@ class FloatingOverlayManager(
     val isUserDragging: Boolean
         get() = isDragging
 
-    private fun cancelSnapLoop() {
-        snapLoopRunning = false
-        lastSnapFrameNanos = 0L
-        Choreographer.getInstance().removeFrameCallback(snapFrameCallback)
+    private fun cancelMotionLoop() {
+        motionLoopRunning = false
+        lastMotionFrameNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(motionFrameCallback)
+    }
+
+    private fun startMotionLoop() {
+        if (!motionLoopRunning && isAttached) {
+            motionLoopRunning = true
+            lastMotionFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallback(motionFrameCallback)
+        }
+    }
+
+    private fun cancelPendingImeAnchor() {
+        pendingImeAnchorRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingImeAnchorRunnable = null
     }
 
     private fun cancelDragFrame() {
@@ -180,24 +196,58 @@ class FloatingOverlayManager(
         val params = layoutParams ?: createBaseLayoutParams().also { layoutParams = it }
 
         if (!isAttached) {
+            cancelPendingImeAnchor()
             view.setMode(RadialOrbitView.DisplayMode.COMPACT_ORB)
             view.updateDictationState(currentDictationState)
-            positionCompactOrb(view, params, anchorImeTopPx)
+            val (targetX, targetY) = computeCompactOrbTarget(view, params, anchorImeTopPx)
+            params.x = targetX
+            params.y = targetY
+            snapSpringX.snapTo(targetX.toFloat())
+            anchorSpringY.snapTo(targetY.toFloat())
+            currentMicScreenX = targetX + params.width / 2f
+            currentMicScreenY = targetY + params.height / 2f
             runCatching {
                 windowManager.addView(view, params)
                 isAttached = true
                 recordLayout(params)
             }
         } else if (view.displayMode == RadialOrbitView.DisplayMode.COMPACT_ORB && !isDragging) {
-            positionCompactOrb(view, params, anchorImeTopPx)
-            updateLayoutIfChanged(view, params)
+            val (targetX, targetY) = computeCompactOrbTarget(view, params, anchorImeTopPx)
+            val currentTargetX = if (motionLoopRunning) snapSpringX.target.roundToInt() else params.x
+            val currentTargetY = if (motionLoopRunning) anchorSpringY.target.roundToInt() else params.y
+            if (targetX == currentTargetX && targetY == currentTargetY) {
+                cancelPendingImeAnchor()
+                return
+            }
+
+            pendingImeTopPx = anchorImeTopPx
+            cancelPendingImeAnchor()
+            val runnable = Runnable {
+                pendingImeAnchorRunnable = null
+                val v = overlayView ?: return@Runnable
+                val p = layoutParams ?: return@Runnable
+                if (!isAttached || v.displayMode != RadialOrbitView.DisplayMode.COMPACT_ORB || isDragging) {
+                    return@Runnable
+                }
+                val (finalX, finalY) = computeCompactOrbTarget(v, p, pendingImeTopPx)
+                snapSpringX.snapTo(p.x.toFloat())
+                anchorSpringY.snapTo(p.y.toFloat())
+                snapSpringX.target = finalX.toFloat()
+                anchorSpringY.target = finalY.toFloat()
+                if (!snapSpringX.isSettled || !anchorSpringY.isSettled) {
+                    startMotionLoop()
+                }
+            }
+            pendingImeAnchorRunnable = runnable
+            mainHandler.postDelayed(runnable, IME_SETTLE_DEBOUNCE_MS)
         }
     }
 
     fun hide() {
         mainHandler.removeCallbacks(longPressRunnable)
         cancelPendingSingleTap()
-        cancelSnapLoop()
+        cancelPendingImeAnchor()
+        cancelMotionLoop()
         cancelDragFrame()
         hideDismissTarget()
         isOrbitPinnedOpen = false
@@ -268,26 +318,48 @@ class FloatingOverlayManager(
         return if (id > 0) context.resources.getDimensionPixelSize(id) else (28 * context.resources.displayMetrics.density).roundToInt()
     }
 
-    private fun positionCompactOrb(view: RadialOrbitView, params: WindowManager.LayoutParams, imeTopPx: Int?) {
+    private fun computeCompactOrbTarget(
+        view: RadialOrbitView,
+        params: WindowManager.LayoutParams,
+        imeTopPx: Int?
+    ): Pair<Int, Int> {
         val (screenW, screenH) = screenDimensions()
         // Generous 3D shadow & 4s/4s breathing-aura headroom so the halo NEVER clips at window bounds
         val widthPx = view.dp(118f).roundToInt()
         val heightPx = view.dp(96f).roundToInt()
         val cfg = settings.current
 
-        val anchorBottom = imeTopPx ?: (screenH - view.dp(96f).roundToInt())
-        val yOffsetPx = view.dp(cfg.bubbleVerticalOffsetAboveImeDp.toFloat()).roundToInt()
+        val restingFraction = if (cfg.bubbleRestingYFraction in
+            OverlayAnchorCalculator.MIN_RESTING_Y_FRACTION..OverlayAnchorCalculator.MAX_RESTING_Y_FRACTION
+        ) {
+            cfg.bubbleRestingYFraction
+        } else {
+            OverlayAnchorCalculator.DEFAULT_RESTING_Y_FRACTION
+        }
 
         val x = if (cfg.bubbleRightSide) screenW - widthPx else 0
-        val y = (anchorBottom - heightPx - yOffsetPx).coerceIn(statusBarHeightPx(), screenH - heightPx)
+        val y = OverlayAnchorCalculator.computeTargetY(
+            restingCenterYFraction = restingFraction,
+            heightPx = heightPx,
+            statusBarHeightPx = statusBarHeightPx(),
+            screenHeightPx = screenH,
+            imeTopPx = imeTopPx,
+            clearanceAboveImePx = view.dp(14f).roundToInt()
+        )
 
         params.width = widthPx
         params.height = heightPx
+        return x to y
+    }
+
+    private fun positionCompactOrb(view: RadialOrbitView, params: WindowManager.LayoutParams, imeTopPx: Int?) {
+        val (x, y) = computeCompactOrbTarget(view, params, imeTopPx)
         params.x = x
         params.y = y
-
-        currentMicScreenX = x + widthPx / 2f
-        currentMicScreenY = y + heightPx / 2f
+        snapSpringX.snapTo(x.toFloat())
+        anchorSpringY.snapTo(y.toFloat())
+        currentMicScreenX = x + params.width / 2f
+        currentMicScreenY = y + params.height / 2f
     }
 
     private fun openOrbitMenu() {
@@ -424,7 +496,8 @@ class FloatingOverlayManager(
             RadialOrbitView.DisplayMode.COMPACT_ORB -> {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        cancelSnapLoop()
+                        cancelPendingImeAnchor()
+                        cancelMotionLoop()
                         downRawX = event.rawX
                         downRawY = event.rawY
                         startWindowX = params.x
@@ -609,14 +682,22 @@ class FloatingOverlayManager(
         val anchorBottom = lastImeTopPx ?: (screenH - view.dp(96f).roundToInt())
         val offsetAboveImePx = (anchorBottom - (params.y + params.height)).coerceAtLeast(0)
         val offsetDp = (offsetAboveImePx / context.resources.displayMetrics.density).roundToInt()
-        settings.setBubblePosition(rightSide = rightSide, verticalOffsetAboveImeDp = offsetDp)
+        val restingYFraction = ((params.y + params.height / 2f) / screenH.toFloat())
+            .coerceIn(
+                OverlayAnchorCalculator.MIN_RESTING_Y_FRACTION,
+                OverlayAnchorCalculator.MAX_RESTING_Y_FRACTION
+            )
+        settings.setBubblePosition(
+            rightSide = rightSide,
+            verticalOffsetAboveImeDp = offsetDp,
+            restingYFraction = restingYFraction
+        )
 
-        cancelSnapLoop()
+        cancelMotionLoop()
         snapSpringX.snapTo(startX.toFloat())
         snapSpringX.target = targetX.toFloat()
-        snapLoopRunning = true
-        lastSnapFrameNanos = 0L
-        Choreographer.getInstance().postFrameCallback(snapFrameCallback)
+        anchorSpringY.snapTo(params.y.toFloat())
+        startMotionLoop()
     }
 
     private fun showDismissTarget(view: RadialOrbitView) {
@@ -681,5 +762,6 @@ class FloatingOverlayManager(
     companion object {
         private const val LONG_PRESS_ORBIT_MS = 300L
         private const val DOUBLE_TAP_WINDOW_MS = 220L
+        private const val IME_SETTLE_DEBOUNCE_MS = 95L
     }
 }

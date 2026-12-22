@@ -14,6 +14,7 @@ import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.OrbitExistingTextBehavior
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.overlay.FloatingOverlayManager
+import com.voiceflow.app.overlay.OverlayAnchorCalculator
 import com.voiceflow.app.service.DictationBus
 import com.voiceflow.app.service.DictationForegroundService
 import com.voiceflow.app.service.DictationState
@@ -545,10 +546,11 @@ class VoiceFlowAccessibilityService : AccessibilityService() {
         val rect = Rect()
 
         val activeWindows = runCatching { windows }.getOrNull().orEmpty()
+        val screenH = resources.displayMetrics.heightPixels
         for (w in activeWindows) {
             if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
                 w.getBoundsInScreen(rect)
-                if (rect.height() > 80) {
+                if (OverlayAnchorCalculator.isMeaningfulImeHeight(rect.height(), screenH)) {
                     imeVisible = true
                     imeTopPx = rect.top
                 }
