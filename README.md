@@ -1,13 +1,13 @@
 # VoiceFlow
 
-Floating edge voice dictation and 5-tone phrase rewriting for Android — **completely offline-capable with on-device models (₹0)**, or optionally connected directly to your own API keys with **zero developer servers, zero analytics, and zero data collection**.
+A free, privacy-first Android alternative to Wispr Flow for floating voice dictation and 5-tone phrase rewriting. Run it **100% offline at ₹0 cost using local on-device models**, or bring your own paid frontier model API keys with **zero developer servers, zero middlemen, zero analytics, and zero data collection**.
 
 ---
 
 ## Privacy & Offline Architecture
 
-- **100% Offline Mode (`Local (On-Device)`)**: Download mobile-compatible speech-to-text (`sherpa-onnx`) and rewrite LLM (`MediaPipe tasks-genai`) models once inside **Models → Local (On-Device)**. After download, dictation and 5-tone rewriting run **completely offline on your phone** with **zero internet access** and **₹0 cost**.
-- **Optional BYOK Cloud Mode (Zero Middleman)**: If you enable a cloud provider (**Google AI Studio**, **OpenAI**, **Anthropic**, **OpenRouter**, **Groq**, **Mistral**, **NVIDIA NIM**, or **Custom**), your API key is encrypted on-device with **Android Keystore (AES-256-GCM)** and requests go **directly** from your phone to your chosen provider over strict TLS (`https://` / `wss://` only).
+- **Free Offline Mode (`Local (On-Device)`)**: A completely free local alternative to subscription voice dictation apps. Download mobile-compatible speech-to-text (`sherpa-onnx`) and rewrite LLM (`MediaPipe tasks-genai`) models once inside **Models → Local (On-Device)**. After download, dictation and 5-tone rewriting run **100% offline on your phone** with **zero internet access** and **₹0 cost**.
+- **Use Paid Frontier Model APIs Safely (Direct BYOK, Zero Middleman)**: Already have paid API access to frontier models (**Google AI Studio**, **OpenAI**, **Anthropic**, **OpenRouter**, **Groq**, **Mistral**, **NVIDIA NIM**, or **Custom**)? Plug your key in without worry. Your API key is encrypted on-device with **Android Keystore (AES-256-GCM)**, never leaves your device except directly to your chosen provider over strict TLS (`https://` / `wss://` only), and never passes through any developer server.
 - **Zero Telemetry & Local-Only Storage**:
   - No developer backend, no cloud sync, no ads, no trackers.
   - Dictation history and ₹ usage stats are encrypted locally on-device with Android Keystore.
