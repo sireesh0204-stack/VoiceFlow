@@ -203,10 +203,11 @@ fun VoiceFlowScreen(
     onPinScratchpadShortcut: () -> Unit = {},
     onPickLocalSyncFolder: () -> Unit = {},
     onSyncLocalFolderNow: () -> Unit = {},
-    onExportBackupFile: () -> Unit = {},
-    onImportBackupFile: () -> Unit = {},
-    onLinkLiveSyncFile: () -> Unit = {},
-    onSyncLiveFileNow: () -> Unit = {}
+    onLinkGoogleDrive: () -> Unit = {},
+    onSyncGoogleDriveNow: () -> Unit = {},
+    onBackupNotesToDrive: () -> Unit = {},
+    onRestoreNotesFromDrive: () -> Unit = {},
+    onDisconnectGoogleDrive: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val config by app.settings.config.collectAsState()
@@ -1500,8 +1501,8 @@ fun VoiceFlowScreen(
                                 GlassHairlineDivider()
                                 Spacer(Modifier.height(10.dp))
 
-                                // Google Drive (Notes Only) — Link first, then expand Backup & Restore
-                                val hasLiveFile = config.liveSyncFileUri.isNotBlank()
+                                // Google Drive (Notes Only) — Real Google OAuth sign-in, Link first -> expand Backup & Restore
+                                val driveLinked = config.googleDriveConnected
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1512,7 +1513,7 @@ fun VoiceFlowScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = VoiceFlowTokens.SilverMuted
                                     )
-                                    if (hasLiveFile) {
+                                    if (driveLinked) {
                                         Text(
                                             text = "● Linked",
                                             fontSize = 10.5.sp,
@@ -1522,15 +1523,15 @@ fun VoiceFlowScreen(
                                 }
                                 Spacer(Modifier.height(4.dp))
 
-                                if (!hasLiveFile) {
+                                if (!driveLinked) {
                                     Text(
-                                        text = "Link Google Drive to create VoiceFlow_Notes.md. Backup & Restore unlock once linked.",
+                                        text = "Sign in with Google to sync Drive/VoiceFlow/VoiceFlow_Notes.md. Backup & Restore unlock once linked.",
                                         fontSize = 11.sp,
                                         color = VoiceFlowTokens.SilverSubtle
                                     )
                                     Spacer(Modifier.height(10.dp))
                                     Button(
-                                        onClick = onLinkLiveSyncFile,
+                                        onClick = onLinkGoogleDrive,
                                         shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = VoiceFlowTokens.GeminiBlueDeep,
@@ -1543,7 +1544,7 @@ fun VoiceFlowScreen(
                                     }
                                 }
 
-                                AnimatedVisibility(visible = hasLiveFile) {
+                                AnimatedVisibility(visible = driveLinked) {
                                     Column {
                                         val syncAgo = if (config.lastDriveSyncEpochMs > 0L) {
                                             " · ${formatRelativeTime(config.lastDriveSyncEpochMs)}"
@@ -1551,7 +1552,7 @@ fun VoiceFlowScreen(
                                             ""
                                         }
                                         Text(
-                                            text = "✓ ${config.liveSyncFileLabel.ifBlank { "VoiceFlow_Notes.md" }}$syncAgo",
+                                            text = "✓ Drive/VoiceFlow/VoiceFlow_Notes.md$syncAgo",
                                             fontSize = 11.sp,
                                             color = VoiceFlowTokens.LiveWsMint
                                         )
@@ -1568,15 +1569,8 @@ fun VoiceFlowScreen(
                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncLiveFileNow)
-                                            CompactSmokedAction(label = "Change File", onClick = onLinkLiveSyncFile)
-                                            CompactSmokedAction(
-                                                label = "Unlink",
-                                                onClick = {
-                                                    app.settings.setLiveSyncFile("", "")
-                                                    statusBanner = "Google Drive notes file unlinked" to false
-                                                }
-                                            )
+                                            CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncGoogleDriveNow)
+                                            CompactSmokedAction(label = "Disconnect", onClick = onDisconnectGoogleDrive)
                                         }
                                         Spacer(Modifier.height(8.dp))
                                         Row(
@@ -1584,7 +1578,7 @@ fun VoiceFlowScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             OutlinedButton(
-                                                onClick = onExportBackupFile,
+                                                onClick = onBackupNotesToDrive,
                                                 shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                                                 border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
@@ -1593,7 +1587,7 @@ fun VoiceFlowScreen(
                                                 Text("Backup Notes", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
                                             }
                                             OutlinedButton(
-                                                onClick = onImportBackupFile,
+                                                onClick = onRestoreNotesFromDrive,
                                                 shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                                                 border = BorderStroke(1.dp, VoiceFlowTokens.OutlineVariant),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
@@ -1601,6 +1595,28 @@ fun VoiceFlowScreen(
                                             ) {
                                                 Text("Restore Notes", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.OnSurface)
                                             }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Auto-sync Notes",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = VoiceFlowTokens.OnSurface
+                                            )
+                                            Switch(
+                                                checked = config.googleDriveAutoSync,
+                                                onCheckedChange = { app.settings.setGoogleDriveAutoSync(it) },
+                                                colors = SwitchDefaults.colors(
+                                                    checkedThumbColor = Color.White,
+                                                    checkedTrackColor = VoiceFlowTokens.GeminiBlueDeep,
+                                                    uncheckedThumbColor = VoiceFlowTokens.SilverMuted,
+                                                    uncheckedTrackColor = VoiceFlowTokens.SurfaceCardHighest
+                                                )
+                                            )
                                         }
                                     }
                                 }

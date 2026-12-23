@@ -1,6 +1,7 @@
 package com.voiceflow.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -35,6 +36,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -119,19 +121,19 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
-import androidx.documentfile.provider.DocumentFile
+import com.google.android.gms.auth.api.identity.Identity
 import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.ScratchpadNote
 import com.voiceflow.app.data.UsageCallType
-import com.voiceflow.app.data.VoiceFlowBackupSerializer
 import com.voiceflow.app.provider.PhraseRewriteService
 import com.voiceflow.app.service.DictationBus
 import com.voiceflow.app.service.DictationForegroundService
 import com.voiceflow.app.service.DictationState
 import com.voiceflow.app.service.LiveBoxCommand
+import com.voiceflow.app.sync.GoogleDriveSyncManager
 import com.voiceflow.app.sync.LocalFolderSyncManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -213,6 +215,13 @@ class QuickScratchpadActivity : ComponentActivity() {
     }
 }
 
+private enum class NotesDriveAction {
+    LINK,
+    SYNC,
+    BACKUP_NOTES,
+    RESTORE_NOTES
+}
+
 @Composable
 private fun QuickScratchpadScreen(
     app: VoiceFlowApp,
@@ -241,8 +250,9 @@ private fun QuickScratchpadScreen(
     var liveAmp by remember { mutableStateOf(0f) }
     var micReceiving by remember { mutableStateOf(false) }
     var micSilencedLive by remember { mutableStateOf(false) }
+    var pendingDriveAction by remember { mutableStateOf(NotesDriveAction.LINK) }
 
-    val hasLiveDrive = config.liveSyncFileUri.isNotBlank()
+    val driveLinked = config.googleDriveConnected
     val hasLocalFolder = config.localSyncFolderUri.isNotBlank()
 
     fun showStatus(msg: String, isError: Boolean = false) {
@@ -283,64 +293,93 @@ private fun QuickScratchpadScreen(
         }
     }
 
-    val linkDriveLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/markdown")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun executeDriveAction(action: NotesDriveAction, token: String) {
+        scope.launch {
+            isSyncing = true
+            val outcome = when (action) {
+                NotesDriveAction.LINK -> {
+                    app.settings.setGoogleDriveConnected(true)
+                    app.settings.setGoogleDriveAutoSync(true)
+                    GoogleDriveSyncManager.syncScratchpadToDrive(token)
+                        .map { "Linked to Google Drive · $it" }
+                }
+                NotesDriveAction.SYNC -> GoogleDriveSyncManager.syncScratchpadToDrive(token)
+                NotesDriveAction.BACKUP_NOTES -> GoogleDriveSyncManager.backupNotesToDrive(token)
+                NotesDriveAction.RESTORE_NOTES -> GoogleDriveSyncManager.restoreNotesFromDrive(token)
+            }
+            isSyncing = false
+            outcome.onSuccess { showStatus(it) }
+                .onFailure { showStatus(it.message ?: "Google Drive action failed", isError = true) }
+        }
+    }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        if (activityResult.resultCode != Activity.RESULT_OK || activityResult.data == null) {
+            showStatus("Google Drive sign-in cancelled", isError = true)
+            return@rememberLauncherForActivityResult
+        }
         runCatching {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            context.contentResolver.takePersistableUriPermission(uri, flags)
-        }
-        val label = DocumentFile.fromSingleUri(context, uri)?.name?.takeIf { it.isNotBlank() }
-            ?: VoiceFlowBackupSerializer.NOTES_MD_FILENAME
-        app.settings.setLiveSyncFile(uri.toString(), label)
-        scope.launch {
-            isSyncing = true
-            LocalFolderSyncManager.syncScratchpadToLinkedFile(context)
-                .onSuccess { showStatus("Linked · $label") }
-                .onFailure { showStatus(it.message ?: "Drive sync failed", isError = true) }
-            isSyncing = false
+            val authResult = Identity.getAuthorizationClient(context)
+                .getAuthorizationResultFromIntent(activityResult.data!!)
+            val token = authResult.accessToken?.takeIf { it.isNotBlank() }
+                ?: error("No access token returned by Google.")
+            app.settings.setGoogleDriveConnected(true)
+            executeDriveAction(pendingDriveAction, token)
+        }.onFailure { err ->
+            showStatus(GoogleDriveSyncManager.friendlyAuthError(err), isError = true)
         }
     }
 
-    val backupNotesLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun requestDriveAction(action: NotesDriveAction) {
+        pendingDriveAction = action
         scope.launch {
             isSyncing = true
-            LocalFolderSyncManager.exportNotesBackupToUri(context, uri)
-                .onSuccess { showStatus(it) }
-                .onFailure { showStatus(it.message ?: "Backup failed", isError = true) }
+            val result = GoogleDriveSyncManager.authorize(context)
             isSyncing = false
-        }
-    }
-
-    val restoreNotesLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            isSyncing = true
-            LocalFolderSyncManager.importNotesBackupFromUri(context, uri)
-                .onSuccess { showStatus(it) }
-                .onFailure { showStatus(it.message ?: "Restore failed", isError = true) }
-            isSyncing = false
+            result.onSuccess { auth ->
+                if (auth.hasResolution() && auth.pendingIntent != null) {
+                    val req = IntentSenderRequest.Builder(auth.pendingIntent!!.intentSender).build()
+                    runCatching { driveAuthLauncher.launch(req) }
+                        .onFailure { showStatus("Could not launch Google sign-in", isError = true) }
+                } else {
+                    val token = auth.accessToken
+                    if (token.isNullOrBlank()) {
+                        showStatus("Google Drive sign-in returned no access token", isError = true)
+                    } else {
+                        app.settings.setGoogleDriveConnected(true)
+                        executeDriveAction(action, token)
+                    }
+                }
+            }.onFailure { err ->
+                showStatus(GoogleDriveSyncManager.friendlyAuthError(err), isError = true)
+            }
         }
     }
 
     fun syncNow() {
         if (isSyncing) return
+        if (!driveLinked && !hasLocalFolder) {
+            showDrivePanel = true
+            return
+        }
         scope.launch {
             isSyncing = true
             val parts = mutableListOf<String>()
             var anyErr = false
-            if (hasLiveDrive) {
-                LocalFolderSyncManager.syncScratchpadToLinkedFile(context)
+            var needsInteractiveDrive = false
+            if (driveLinked) {
+                GoogleDriveSyncManager.silentSyncScratchpad(context)
                     .onSuccess { parts.add("Drive synced") }
-                    .onFailure {
-                        anyErr = true
-                        parts.add(it.message ?: "Drive sync failed")
+                    .onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (msg.contains("confirmation", ignoreCase = true)) {
+                            needsInteractiveDrive = true
+                        } else {
+                            anyErr = true
+                            parts.add(GoogleDriveSyncManager.friendlyAuthError(err))
+                        }
                     }
             }
             if (hasLocalFolder) {
@@ -352,9 +391,9 @@ private fun QuickScratchpadScreen(
                     }
             }
             isSyncing = false
-            if (parts.isEmpty()) {
-                showDrivePanel = true
-            } else {
+            if (needsInteractiveDrive) {
+                requestDriveAction(NotesDriveAction.SYNC)
+            } else if (parts.isNotEmpty()) {
                 showStatus(parts.joinToString(" · "), isError = anyErr)
             }
         }
@@ -394,7 +433,7 @@ private fun QuickScratchpadScreen(
                     if (clean.isNotEmpty()) {
                         app.scratchpad.addNote(clean)
                         draftText = ""
-                        showStatus(if (hasLiveDrive) "Saved · syncing to Drive..." else "Note saved")
+                        showStatus(if (driveLinked) "Saved · syncing to Drive..." else "Note saved")
                     } else {
                         showStatus("No speech detected")
                     }
@@ -559,12 +598,12 @@ private fun QuickScratchpadScreen(
 
                 // Compact Cloud Drive Status Pill
                 val drivePillBg = when {
-                    showDrivePanel && hasLiveDrive -> Color(0xFF34A853).copy(alpha = 0.18f)
+                    showDrivePanel && driveLinked -> Color(0xFF34A853).copy(alpha = 0.18f)
                     showDrivePanel -> VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.22f)
                     else -> Color.White.copy(alpha = 0.07f)
                 }
                 val drivePillBorder = when {
-                    hasLiveDrive -> VoiceFlowTokens.LiveWsMint.copy(alpha = if (showDrivePanel) 0.48f else 0.26f)
+                    driveLinked -> VoiceFlowTokens.LiveWsMint.copy(alpha = if (showDrivePanel) 0.48f else 0.26f)
                     else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f)
                 }
                 Row(
@@ -578,7 +617,7 @@ private fun QuickScratchpadScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    if (hasLiveDrive) {
+                    if (driveLinked) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
@@ -589,7 +628,7 @@ private fun QuickScratchpadScreen(
                     Icon(
                         imageVector = Icons.Rounded.Cloud,
                         contentDescription = "Google Drive notes sync",
-                        tint = if (hasLiveDrive) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverAccent,
+                        tint = if (driveLinked) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverAccent,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
@@ -684,23 +723,23 @@ private fun QuickScratchpadScreen(
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = if (hasLiveDrive) {
+                                    text = if (driveLinked) {
                                         val ago = if (config.lastDriveSyncEpochMs > 0L) {
                                             " · ${formatNoteRelativeTime(config.lastDriveSyncEpochMs)}"
                                         } else {
                                             ""
                                         }
-                                        "✓ Linked · ${config.liveSyncFileLabel.ifBlank { VoiceFlowBackupSerializer.NOTES_MD_FILENAME }}$ago"
+                                        "✓ Linked · Drive/VoiceFlow/VoiceFlow_Notes.md$ago"
                                     } else {
-                                        "Link Google Drive to sync & unlock Backup/Restore for Notes."
+                                        "Sign in with Google to sync & unlock Backup/Restore for Notes."
                                     },
                                     style = VoiceFlowTokens.MonoXs,
-                                    color = if (hasLiveDrive) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle,
+                                    color = if (driveLinked) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (hasLiveDrive) {
+                            if (driveLinked) {
                                 Box(
                                     modifier = Modifier
                                         .size(8.dp)
@@ -712,15 +751,10 @@ private fun QuickScratchpadScreen(
 
                         Spacer(Modifier.height(12.dp))
 
-                        if (!hasLiveDrive) {
+                        if (!driveLinked) {
                             Button(
-                                onClick = {
-                                    runCatching {
-                                        linkDriveLauncher.launch(VoiceFlowBackupSerializer.NOTES_MD_FILENAME)
-                                    }.onFailure {
-                                        showStatus("Could not open Google Drive file saver.", isError = true)
-                                    }
-                                },
+                                enabled = !isSyncing,
+                                onClick = { requestDriveAction(NotesDriveAction.LINK) },
                                 shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = VoiceFlowTokens.GeminiBlueDeep,
@@ -729,14 +763,22 @@ private fun QuickScratchpadScreen(
                                 contentPadding = PaddingValues(vertical = 10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Cloud,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                                if (isSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Cloud,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                                 Spacer(Modifier.width(7.dp))
                                 Text(
-                                    text = "Link to Google Drive",
+                                    text = if (isSyncing) "Connecting..." else "Link to Google Drive",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             }
@@ -751,20 +793,14 @@ private fun QuickScratchpadScreen(
                                     icon = Icons.Rounded.Sync,
                                     enabled = !isSyncing,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { syncNow() }
+                                    onClick = { requestDriveAction(NotesDriveAction.SYNC) }
                                 )
                                 DriveActionTile(
                                     label = "Backup Notes",
                                     icon = Icons.Rounded.CloudUpload,
                                     enabled = !isSyncing,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        runCatching {
-                                            backupNotesLauncher.launch(VoiceFlowBackupSerializer.NOTES_BACKUP_JSON_FILENAME)
-                                        }.onFailure {
-                                            showStatus("Could not open backup saver.", isError = true)
-                                        }
-                                    }
+                                    onClick = { requestDriveAction(NotesDriveAction.BACKUP_NOTES) }
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
@@ -777,15 +813,7 @@ private fun QuickScratchpadScreen(
                                     icon = Icons.Rounded.CloudDownload,
                                     enabled = !isSyncing,
                                     modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        runCatching {
-                                            restoreNotesLauncher.launch(
-                                                arrayOf("application/json", "text/markdown", "text/plain", "*/*")
-                                            )
-                                        }.onFailure {
-                                            showStatus("Could not open backup picker.", isError = true)
-                                        }
-                                    }
+                                    onClick = { requestDriveAction(NotesDriveAction.RESTORE_NOTES) }
                                 )
                                 DriveActionTile(
                                     label = "Unlink",
@@ -794,7 +822,7 @@ private fun QuickScratchpadScreen(
                                     enabled = !isSyncing,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
-                                        app.settings.setLiveSyncFile("", "")
+                                        app.settings.setGoogleDriveConnected(false)
                                         showStatus("Google Drive unlinked")
                                     }
                                 )
@@ -1119,7 +1147,7 @@ private fun QuickScratchpadScreen(
                                         app.scratchpad.addNote(clean)
                                         typedDraft = ""
                                         showTypeSheet = false
-                                        showStatus(if (hasLiveDrive) "Saved · syncing to Drive..." else "Note saved")
+                                        showStatus(if (driveLinked) "Saved · syncing to Drive..." else "Note saved")
                                     }
                                 },
                                 shape = CircleShape,
@@ -1301,7 +1329,7 @@ private fun QuickScratchpadScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Sync,
                                 contentDescription = "Sync notes",
-                                tint = if (hasLiveDrive || hasLocalFolder) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverMuted,
+                                tint = if (driveLinked || hasLocalFolder) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverMuted,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
