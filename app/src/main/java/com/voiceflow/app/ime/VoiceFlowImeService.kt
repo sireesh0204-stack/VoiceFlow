@@ -31,6 +31,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
+import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.AppThemeMode
@@ -157,6 +159,11 @@ class VoiceFlowImeService : InputMethodService() {
 
     private val density: Float
         get() = resources.displayMetrics.density
+
+    private val courierTypeface: Typeface by lazy {
+        runCatching { ResourcesCompat.getFont(this, R.font.courier_prime) }
+            .getOrNull() ?: Typeface.MONOSPACE
+    }
 
     private fun dp(v: Float): Int = (v * density).roundToInt()
 
@@ -945,8 +952,9 @@ class VoiceFlowImeService : InputMethodService() {
         transcriptScrollView = scroll
 
         val transcriptTv = TextView(this).apply {
+            typeface = courierTypeface
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-            setLineSpacing(dp(3f).toFloat(), 1.18f)
+            setLineSpacing(dp(3f).toFloat(), 1.24f)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
