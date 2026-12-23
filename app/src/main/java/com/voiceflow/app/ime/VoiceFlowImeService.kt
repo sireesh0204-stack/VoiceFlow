@@ -29,9 +29,17 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import com.voiceflow.app.VoiceFlowApp
+import com.voiceflow.app.data.ApiProviderType
+import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.ClipboardClip
+import com.voiceflow.app.data.KeyboardHeightMode
 import com.voiceflow.app.data.RefinementStyle
+import com.voiceflow.app.data.SavedSnippet
+import com.voiceflow.app.data.ScratchpadNote
+import com.voiceflow.app.data.UsageCallType
 import com.voiceflow.app.overlay.RadialOrbitView
+import com.voiceflow.app.provider.PhraseRewriteService
+import com.voiceflow.app.provider.SmartReplyOption
 import com.voiceflow.app.service.DictationBus
 import com.voiceflow.app.service.DictationForegroundService
 import com.voiceflow.app.service.DictationState
@@ -49,45 +57,168 @@ import kotlin.math.roundToInt
  * 100% Bank-Safe & Play-Protect-Clean VoiceFlow Keyboard (`InputMethodService`).
  * Zero `AccessibilityService` permission required — works across every app and banking app.
  *
- * Layout:
- * - Top bar: All 5 outline-free dark-glare action pills (Polish, Pro, Casual, Summarize, Clipboard).
- * - Center: Tall scrollable smoked-glass live-transcript area (replaces center mic; auto-scrolls as you speak).
+ * Features:
+ * - Horizontally scrollable top bar with 8 muted, outline-free, roomy, soft-shadowed pills:
+ *   Tones, Fix, Summarize, Clipboard, Snippets, Reply, Translate, Scratchpad.
+ * - Swappable roomy center deck matching configured height (`Compact` / `Standard` / `Tall`)
+ *   and active theme (`Pitch Black` / `Graphite` / `Titanium Liquid Glass`).
  * - Bottom dock: [ABC] [Space]  [3D Aurora Mic Pill]  [⌫] [↵], padded cleanly above system nav bar.
  */
 class VoiceFlowImeService : InputMethodService() {
 
     private enum class DeckMode {
         VOICE,
+        TONES,
         CLIPBOARD,
-        SUMMARY
+        SUMMARY,
+        SNIPPETS,
+        REPLY,
+        TRANSLATE,
+        SCRATCHPAD
     }
+
+    private data class ImeThemePalette(
+        val rootColors: IntArray,
+        val deckColor: Int,
+        val deckStrokeColor: Int,
+        val cardColor: Int,
+        val cardHighlightColor: Int,
+        val utilityBgColor: Int,
+        val primaryTextColor: Int,
+        val secondaryTextColor: Int,
+        val hintTextColor: Int,
+        val accentTextColor: Int
+    )
+
+    private data class TopPillSpec(
+        val label: String,
+        val activeDeck: DeckMode?,
+        val colors: IntArray,
+        val activeColors: IntArray,
+        val onClick: () -> Unit
+    )
 
     private var serviceScope: CoroutineScope? = null
     private var rootContainer: LinearLayout? = null
+    private var topBarRow: LinearLayout? = null
     private var statusTextView: TextView? = null
     private var undoButtonView: TextView? = null
     private var transcriptScrollView: ScrollView? = null
     private var liveTranscriptView: TextView? = null
     private var deckHost: FrameLayout? = null
     private var orbView: RadialOrbitView? = null
+    private var utilityViews: MutableList<Pair<TextView, Int>> = mutableListOf()
 
+    private var currentTheme: AppThemeMode = AppThemeMode.GRAPHITE
+    private var currentHeightMode: KeyboardHeightMode = KeyboardHeightMode.STANDARD
     private var currentDeck: DeckMode = DeckMode.VOICE
+
     private var lastUndoText: String? = null
     private var lastTranscriptText: String = ""
+    private var captureNextCommitToScratchpad: Boolean = false
+
+    // Summary deck state
     private var summaryLoading: Boolean = false
     private var summaryTitle: String = "Summary"
     private var summaryBody: String = ""
     private var summaryIsError: Boolean = false
+
+    // Tones 5-card stack state
+    private var tonesSourceText: String = ""
+    private var tonesLoading: Boolean = false
+    private var tonesError: String? = null
+    private val tonesResults: LinkedHashMap<RefinementStyle, String> = linkedMapOf()
+    private val tonesRecreating: MutableSet<RefinementStyle> = mutableSetOf()
+
+    // Smart Reply state
+    private var replySourceText: String = ""
+    private var replyLoading: Boolean = false
+    private var replyError: String? = null
+    private var replyOptions: List<SmartReplyOption> = emptyList()
+
+    // Translate state
+    private var translateSourceText: String = ""
+    private var translateResultText: String = ""
+    private var translateTargetLang: String = "English"
+    private var translateLoading: Boolean = false
+    private var translateError: String? = null
+
+    // Scratchpad checklist state
+    private val scratchpadConvertingIds: MutableSet<String> = mutableSetOf()
 
     private val density: Float
         get() = resources.displayMetrics.density
 
     private fun dp(v: Float): Int = (v * density).roundToInt()
 
+    private fun themePalette(): ImeThemePalette = when (currentTheme) {
+        AppThemeMode.PITCH_BLACK -> ImeThemePalette(
+            rootColors = intArrayOf(Color.parseColor("#000000"), Color.parseColor("#000000")),
+            deckColor = Color.parseColor("#0B0B0F"),
+            deckStrokeColor = Color.argb(28, 255, 255, 255),
+            cardColor = Color.parseColor("#131319"),
+            cardHighlightColor = Color.argb(54, 180, 145, 70),
+            utilityBgColor = Color.parseColor("#101015"),
+            primaryTextColor = Color.parseColor("#F1F5F9"),
+            secondaryTextColor = Color.parseColor("#94A3B8"),
+            hintTextColor = Color.parseColor("#525866"),
+            accentTextColor = Color.parseColor("#8AB4F8")
+        )
+        AppThemeMode.GRAPHITE -> ImeThemePalette(
+            rootColors = intArrayOf(Color.parseColor("#090C14"), Color.parseColor("#090C14")),
+            deckColor = Color.parseColor("#101522"),
+            deckStrokeColor = Color.argb(30, 226, 232, 240),
+            cardColor = Color.parseColor("#182032"),
+            cardHighlightColor = Color.argb(58, 180, 145, 70),
+            utilityBgColor = Color.parseColor("#141926"),
+            primaryTextColor = Color.parseColor("#F1F5F9"),
+            secondaryTextColor = Color.parseColor("#94A3B8"),
+            hintTextColor = Color.parseColor("#64748B"),
+            accentTextColor = Color.parseColor("#93B4E8")
+        )
+        AppThemeMode.TITANIUM_GLASS -> ImeThemePalette(
+            rootColors = intArrayOf(
+                Color.parseColor("#1A212E"),
+                Color.parseColor("#141A24"),
+                Color.parseColor("#1D2533")
+            ),
+            deckColor = Color.argb(205, 34, 42, 56),
+            deckStrokeColor = Color.argb(85, 226, 234, 246),
+            cardColor = Color.argb(190, 44, 54, 72),
+            cardHighlightColor = Color.argb(72, 188, 154, 82),
+            utilityBgColor = Color.argb(215, 37, 46, 61),
+            primaryTextColor = Color.parseColor("#F5F8FC"),
+            secondaryTextColor = Color.parseColor("#CBD5E1"),
+            hintTextColor = Color.parseColor("#8A99AE"),
+            accentTextColor = Color.parseColor("#BFD3F2")
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
+        val cfg = VoiceFlowApp.instance.settings.current
+        currentTheme = cfg.appThemeMode
+        currentHeightMode = cfg.keyboardHeightMode
+        translateTargetLang = cfg.translateTargetLanguage
+
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
+
+        scope.launch {
+            VoiceFlowApp.instance.settings.config.collect { latest ->
+                val themeChanged = latest.appThemeMode != currentTheme
+                val heightChanged = latest.keyboardHeightMode != currentHeightMode
+                currentTheme = latest.appThemeMode
+                currentHeightMode = latest.keyboardHeightMode
+                translateTargetLang = latest.translateTargetLanguage
+                if (themeChanged || heightChanged) {
+                    applyRootTheme()
+                    rebuildTopBar()
+                    applyUtilityTheme()
+                    renderDeck()
+                }
+            }
+        }
 
         scope.launch {
             DictationBus.state.collect { state ->
@@ -117,6 +248,7 @@ class VoiceFlowImeService : InputMethodService() {
                         summaryBody = ""
                         if (isInputViewShown) {
                             currentDeck = DeckMode.SUMMARY
+                            rebuildTopBar()
                             renderDeck()
                         }
                     }
@@ -127,6 +259,7 @@ class VoiceFlowImeService : InputMethodService() {
                         summaryBody = evt.summaryText
                         if (isInputViewShown) {
                             currentDeck = DeckMode.SUMMARY
+                            rebuildTopBar()
                             renderDeck()
                         }
                     }
@@ -137,6 +270,7 @@ class VoiceFlowImeService : InputMethodService() {
                         summaryBody = evt.message
                         if (isInputViewShown) {
                             currentDeck = DeckMode.SUMMARY
+                            rebuildTopBar()
                             renderDeck()
                         }
                     }
@@ -155,13 +289,18 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
-        val basePadH = dp(12f)
-        val basePadTop = dp(10f)
-        val minBottomPad = dp(14f)
+        val cfg = VoiceFlowApp.instance.settings.current
+        currentTheme = cfg.appThemeMode
+        currentHeightMode = cfg.keyboardHeightMode
+        translateTargetLang = cfg.translateTargetLanguage
+        utilityViews.clear()
+
+        val basePadH = dp(14f)
+        val basePadTop = dp(12f)
+        val minBottomPad = dp(16f)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#090C14"))
             setPadding(basePadH, basePadTop, basePadH, minBottomPad)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -174,89 +313,43 @@ class VoiceFlowImeService : InputMethodService() {
                     @Suppress("DEPRECATION")
                     insets.systemWindowInsetBottom
                 }
-                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, navBottom + dp(6f)))
+                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, navBottom + dp(8f)))
                 insets
             }
         }
         rootContainer = root
+        applyRootTheme()
 
-        // 1. TOP BAR: All 5 Outline-Free Dark-Glare Action Pills (always visible across decks)
+        // 1. TOP BAR: Horizontally scrollable 8 muted, slightly dull, outline-free, roomy pills
         val actionScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8f) }
+            ).apply { bottomMargin = dp(10f) }
         }
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2f), dp(2f), dp(2f), dp(6f))
+            setPadding(dp(2f), dp(2f), dp(4f), dp(6f))
         }
-
-        val topPills = listOf(
-            Triple(
-                "Polish",
-                intArrayOf(Color.parseColor("#080D1A"), Color.parseColor("#1D4ED8"), Color.parseColor("#4285F4"), Color.parseColor("#1E3A8A"))
-            ) {
-                triggerToneAction(RefinementStyle.POLISH)
-            },
-            Triple(
-                "Pro",
-                intArrayOf(Color.parseColor("#0B081B"), Color.parseColor("#4F46E5"), Color.parseColor("#8B5CF6"), Color.parseColor("#312E81"))
-            ) {
-                triggerToneAction(RefinementStyle.PROFESSIONAL)
-            },
-            Triple(
-                "Casual",
-                intArrayOf(Color.parseColor("#06130C"), Color.parseColor("#15803D"), Color.parseColor("#34A853"), Color.parseColor("#14532D"))
-            ) {
-                triggerToneAction(RefinementStyle.CASUAL)
-            },
-            Triple(
-                "Summarize",
-                intArrayOf(Color.parseColor("#170F04"), Color.parseColor("#D97706"), Color.parseColor("#FBBC05"), Color.parseColor("#78350F"))
-            ) {
-                if (currentDeck == DeckMode.SUMMARY) {
-                    currentDeck = DeckMode.VOICE
-                    renderDeck()
-                } else {
-                    triggerSummarizeFromBox()
-                }
-            },
-            Triple(
-                "Clipboard",
-                intArrayOf(Color.parseColor("#19080A"), Color.parseColor("#DC2626"), Color.parseColor("#EA4335"), Color.parseColor("#7F1D1D"))
-            ) {
-                if (currentDeck == DeckMode.CLIPBOARD) {
-                    currentDeck = DeckMode.VOICE
-                    renderDeck()
-                } else {
-                    openClipboardDeck()
-                }
-            }
-        )
-
-        topPills.forEachIndexed { idx, (label, colors, onClick) ->
-            if (idx > 0) {
-                actionRow.addView(View(this), LinearLayout.LayoutParams(dp(7f), 1))
-            }
-            actionRow.addView(makeShadowGlarePill(label, colors, onClick))
-        }
+        topBarRow = actionRow
         actionScroll.addView(actionRow)
         root.addView(actionScroll)
+        rebuildTopBar()
 
-        // 2. CENTER: Swappable Tall Deck Host (Live Transcript / Clipboard / Summary)
+        // 2. CENTER: Swappable Roomy Deck Host (constant configured height across ALL decks)
         val host = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10f) }
+            ).apply { bottomMargin = dp(12f) }
         }
         deckHost = host
         root.addView(host)
 
         // 3. BOTTOM DOCK: [ABC] [Space]   [3D Aurora Mic Pill]   [⌫] [↵]
+        val palette = themePalette()
         val bottomDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -266,31 +359,33 @@ class VoiceFlowImeService : InputMethodService() {
             )
         }
 
-        val abcBtn = makeUtilityPill("ABC", Color.parseColor("#CBD5E1")) {
+        val abcBtn = makeUtilityPill("ABC", palette.secondaryTextColor) {
             switchBackToPreviousKeyboard()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46f))
             setOnLongClickListener {
                 showKeyboardPicker()
                 true
             }
         }
+        utilityViews.add(abcBtn to palette.secondaryTextColor)
         bottomDock.addView(abcBtn)
-        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(8f), 1))
 
-        val spaceBtn = makeUtilityPill("Space", Color.parseColor("#E2E8F0")) {
+        val spaceBtn = makeUtilityPill("Space", palette.primaryTextColor) {
             currentInputConnection?.commitText(" ", 1)
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46f), 1f)
         }
+        utilityViews.add(spaceBtn to palette.primaryTextColor)
         bottomDock.addView(spaceBtn)
-        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(8f), 1))
 
         val orb = RadialOrbitView(this).apply {
             setMode(RadialOrbitView.DisplayMode.COMPACT_ORB)
             updateDictationState(DictationBus.state.value)
             layoutParams = LinearLayout.LayoutParams(
-                this@VoiceFlowImeService.dp(100f),
+                this@VoiceFlowImeService.dp(104f),
                 this@VoiceFlowImeService.dp(56f)
             )
             setOnClickListener {
@@ -298,13 +393,20 @@ class VoiceFlowImeService : InputMethodService() {
                     DictationBus.showFeedback("Disabled on password fields", isError = true)
                     return@setOnClickListener
                 }
-                if (currentDeck != DeckMode.VOICE) {
-                    currentDeck = DeckMode.VOICE
-                    renderDeck()
-                }
                 if (DictationBus.isSessionActive()) {
                     DictationForegroundService.stopAndInsert(this@VoiceFlowImeService)
+                    return@setOnClickListener
+                }
+                if (currentDeck == DeckMode.SCRATCHPAD) {
+                    captureNextCommitToScratchpad = true
+                    DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
                 } else {
+                    captureNextCommitToScratchpad = false
+                    if (currentDeck != DeckMode.VOICE) {
+                        currentDeck = DeckMode.VOICE
+                        rebuildTopBar()
+                        renderDeck()
+                    }
                     lastTranscriptText = ""
                     updateTranscriptView("")
                     DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
@@ -313,9 +415,9 @@ class VoiceFlowImeService : InputMethodService() {
         }
         orbView = orb
         bottomDock.addView(orb)
-        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(8f), 1))
 
-        val backspaceBtn = makeUtilityPill("⌫", Color.parseColor("#F8FAFC")) {
+        val backspaceBtn = makeUtilityPill("⌫", palette.primaryTextColor) {
             val ic = currentInputConnection ?: return@makeUtilityPill
             val sel = ic.getSelectedText(0)
             if (!sel.isNullOrEmpty()) {
@@ -324,17 +426,18 @@ class VoiceFlowImeService : InputMethodService() {
                 ic.deleteSurroundingText(1, 0)
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 0.72f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(46f), 0.76f)
             setOnLongClickListener {
                 val ic = currentInputConnection ?: return@setOnLongClickListener true
                 ic.deleteSurroundingText(40, 0)
                 true
             }
         }
+        utilityViews.add(backspaceBtn to palette.primaryTextColor)
         bottomDock.addView(backspaceBtn)
-        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(8f), 1))
 
-        val enterBtn = makeUtilityPill("↵", Color.parseColor("#60A5FA")) {
+        val enterBtn = makeUtilityPill("↵", palette.accentTextColor) {
             val ic = currentInputConnection ?: return@makeUtilityPill
             val info = currentInputEditorInfo
             val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
@@ -347,8 +450,9 @@ class VoiceFlowImeService : InputMethodService() {
                 ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46f))
         }
+        utilityViews.add(enterBtn to palette.accentTextColor)
         bottomDock.addView(enterBtn)
         root.addView(bottomDock)
 
@@ -356,11 +460,152 @@ class VoiceFlowImeService : InputMethodService() {
         return root
     }
 
+    private fun applyRootTheme() {
+        val root = rootContainer ?: return
+        val palette = themePalette()
+        root.background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            palette.rootColors
+        )
+    }
+
+    private fun applyUtilityTheme() {
+        val palette = themePalette()
+        utilityViews.forEachIndexed { idx, (tv, _) ->
+            val tint = when (idx) {
+                0 -> palette.secondaryTextColor
+                3 -> palette.accentTextColor
+                else -> palette.primaryTextColor
+            }
+            tv.setTextColor(tint)
+            tv.background = GradientDrawable().apply {
+                cornerRadius = dp(14f).toFloat()
+                setColor(palette.utilityBgColor)
+            }
+        }
+    }
+
+    private fun rebuildTopBar() {
+        val row = topBarRow ?: return
+        row.removeAllViews()
+
+        val specs = listOf(
+            TopPillSpec(
+                label = "Tones",
+                activeDeck = DeckMode.TONES,
+                colors = intArrayOf(Color.parseColor("#151D2B"), Color.parseColor("#253650"), Color.parseColor("#304666")),
+                activeColors = intArrayOf(Color.parseColor("#1E2C42"), Color.parseColor("#334B6F"), Color.parseColor("#42618E"))
+            ) { toggleOrOpenTonesDeck() },
+            TopPillSpec(
+                label = "Fix",
+                activeDeck = null,
+                colors = intArrayOf(Color.parseColor("#121E22"), Color.parseColor("#1F3940"), Color.parseColor("#294B54")),
+                activeColors = intArrayOf(Color.parseColor("#182A30"), Color.parseColor("#2A4D57"), Color.parseColor("#376370"))
+            ) { triggerQuickFix() },
+            TopPillSpec(
+                label = "Summarize",
+                activeDeck = DeckMode.SUMMARY,
+                colors = intArrayOf(Color.parseColor("#201A11"), Color.parseColor("#433620"), Color.parseColor("#564628")),
+                activeColors = intArrayOf(Color.parseColor("#2F2516"), Color.parseColor("#5B492A"), Color.parseColor("#735C36"))
+            ) {
+                if (currentDeck == DeckMode.SUMMARY) {
+                    switchDeck(DeckMode.VOICE)
+                } else {
+                    triggerSummarizeFromBox()
+                }
+            },
+            TopPillSpec(
+                label = "Clipboard",
+                activeDeck = DeckMode.CLIPBOARD,
+                colors = intArrayOf(Color.parseColor("#211517"), Color.parseColor("#45292E"), Color.parseColor("#58343B")),
+                activeColors = intArrayOf(Color.parseColor("#311D21"), Color.parseColor("#5E373E"), Color.parseColor("#75454E"))
+            ) {
+                if (currentDeck == DeckMode.CLIPBOARD) {
+                    switchDeck(DeckMode.VOICE)
+                } else {
+                    openClipboardDeck()
+                }
+            },
+            TopPillSpec(
+                label = "Snippets",
+                activeDeck = DeckMode.SNIPPETS,
+                colors = intArrayOf(Color.parseColor("#131F19"), Color.parseColor("#233C30"), Color.parseColor("#2E4E3E")),
+                activeColors = intArrayOf(Color.parseColor("#1B2D24"), Color.parseColor("#2F5242"), Color.parseColor("#3E6A55"))
+            ) {
+                switchDeck(if (currentDeck == DeckMode.SNIPPETS) DeckMode.VOICE else DeckMode.SNIPPETS)
+            },
+            TopPillSpec(
+                label = "Reply",
+                activeDeck = DeckMode.REPLY,
+                colors = intArrayOf(Color.parseColor("#1B1726"), Color.parseColor("#342C49"), Color.parseColor("#443A5E")),
+                activeColors = intArrayOf(Color.parseColor("#262038"), Color.parseColor("#473C64"), Color.parseColor("#5B4D80"))
+            ) {
+                if (currentDeck == DeckMode.REPLY) {
+                    switchDeck(DeckMode.VOICE)
+                } else {
+                    openReplyDeck()
+                }
+            },
+            TopPillSpec(
+                label = "Translate",
+                activeDeck = DeckMode.TRANSLATE,
+                colors = intArrayOf(Color.parseColor("#121C24"), Color.parseColor("#223846"), Color.parseColor("#2D4859")),
+                activeColors = intArrayOf(Color.parseColor("#192834"), Color.parseColor("#2F4D60"), Color.parseColor("#3E637B"))
+            ) {
+                if (currentDeck == DeckMode.TRANSLATE) {
+                    switchDeck(DeckMode.VOICE)
+                } else {
+                    openTranslateDeck()
+                }
+            },
+            TopPillSpec(
+                label = "Scratchpad",
+                activeDeck = DeckMode.SCRATCHPAD,
+                colors = intArrayOf(Color.parseColor("#1E1A16"), Color.parseColor("#3A3229"), Color.parseColor("#4C4136")),
+                activeColors = intArrayOf(Color.parseColor("#2B241E"), Color.parseColor("#4F4437"), Color.parseColor("#665848"))
+            ) {
+                switchDeck(if (currentDeck == DeckMode.SCRATCHPAD) DeckMode.VOICE else DeckMode.SCRATCHPAD)
+            }
+        )
+
+        specs.forEachIndexed { idx, spec ->
+            if (idx > 0) {
+                row.addView(View(this), LinearLayout.LayoutParams(dp(9f), 1))
+            }
+            val isActive = spec.activeDeck != null && spec.activeDeck == currentDeck
+            row.addView(
+                makeMutedGlarePill(
+                    text = spec.label,
+                    colors = if (isActive) spec.activeColors else spec.colors,
+                    isActive = isActive,
+                    onClick = spec.onClick
+                )
+            )
+        }
+    }
+
+    private fun switchDeck(next: DeckMode) {
+        if (next != DeckMode.SCRATCHPAD) {
+            captureNextCommitToScratchpad = false
+        }
+        currentDeck = next
+        rebuildTopBar()
+        renderDeck()
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        val cfg = VoiceFlowApp.instance.settings.current
+        currentTheme = cfg.appThemeMode
+        currentHeightMode = cfg.keyboardHeightMode
+        translateTargetLang = cfg.translateTargetLanguage
+        captureNextCommitToScratchpad = false
         currentDeck = DeckMode.VOICE
         lastUndoText = null
         undoButtonView?.visibility = View.GONE
+        applyRootTheme()
+        rebuildTopBar()
+        applyUtilityTheme()
         updateStatusBanner(DictationBus.state.value)
         renderDeck()
     }
@@ -372,31 +617,49 @@ class VoiceFlowImeService : InputMethodService() {
         super.onFinishInputView(finishingInput)
     }
 
-    private fun renderDeck() {
-        val host = deckHost ?: return
-        host.removeAllViews()
-        when (currentDeck) {
-            DeckMode.VOICE -> host.addView(buildVoiceDeckView())
-            DeckMode.CLIPBOARD -> host.addView(buildClipboardDeckView())
-            DeckMode.SUMMARY -> host.addView(buildSummaryDeckView())
-        }
-    }
-
-    private fun buildVoiceDeckView(): View {
-        val box = LinearLayout(this).apply {
+    private fun deckContainer(): LinearLayout {
+        val palette = themePalette()
+        return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
             background = GradientDrawable().apply {
-                cornerRadius = dp(16f).toFloat()
-                setColor(Color.parseColor("#101522"))
+                cornerRadius = dp(18f).toFloat()
+                setColor(palette.deckColor)
+                if (currentTheme == AppThemeMode.TITANIUM_GLASS) {
+                    setStroke(dp(1f), palette.deckStrokeColor)
+                }
             }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(138f)
+                dp(currentHeightMode.centerHeightDp)
             )
         }
+    }
 
-        // Subtle header inside transcript box: status/model caption + Copy / Undo / Settings
+    private fun renderDeck() {
+        val host = deckHost ?: return
+        host.removeAllViews()
+        val view = when (currentDeck) {
+            DeckMode.VOICE -> buildVoiceDeckView()
+            DeckMode.TONES -> buildTonesDeckView()
+            DeckMode.CLIPBOARD -> buildClipboardDeckView()
+            DeckMode.SUMMARY -> buildSummaryDeckView()
+            DeckMode.SNIPPETS -> buildSnippetsDeckView()
+            DeckMode.REPLY -> buildReplyDeckView()
+            DeckMode.TRANSLATE -> buildTranslateDeckView()
+            DeckMode.SCRATCHPAD -> buildScratchpadDeckView()
+        }
+        host.addView(view)
+    }
+
+    // -------------------------------------------------------------------------
+    // DECK 1: VOICE (Live Transcript Box)
+    // -------------------------------------------------------------------------
+
+    private fun buildVoiceDeckView(): View {
+        val palette = themePalette()
+        val box = deckContainer()
+
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -408,8 +671,8 @@ class VoiceFlowImeService : InputMethodService() {
 
         val statusTv = TextView(this).apply {
             text = defaultReadyLabel()
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(palette.secondaryTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -417,17 +680,17 @@ class VoiceFlowImeService : InputMethodService() {
         statusTextView = statusTv
         header.addView(statusTv)
 
-        val undoBtn = makeTinyTagBtn("Undo", Color.parseColor("#60A5FA")) {
+        val undoBtn = makeTinyTagBtn("Undo", Color.parseColor("#8AB4F8")) {
             performUndoRewrite()
         }.apply {
             visibility = if (lastUndoText != null) View.VISIBLE else View.GONE
         }
         undoButtonView = undoBtn
         header.addView(undoBtn)
-        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        header.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
 
         header.addView(
-            makeTinyTagBtn("Copy", Color.parseColor("#CBD5E1")) {
+            makeTinyTagBtn("Copy", palette.secondaryTextColor) {
                 val txt = lastTranscriptText.ifBlank { readSelectedOrAllFieldText() }
                 if (txt.isNotBlank()) {
                     copyToSystemClipboard(txt)
@@ -436,10 +699,10 @@ class VoiceFlowImeService : InputMethodService() {
                 }
             }
         )
-        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        header.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
 
         header.addView(
-            makeTinyTagBtn("⚙", Color.parseColor("#94A3B8")) {
+            makeTinyTagBtn("⚙", palette.secondaryTextColor) {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
@@ -448,7 +711,6 @@ class VoiceFlowImeService : InputMethodService() {
         )
         box.addView(header)
 
-        // Scrollable live transcript text body (fills remaining center area)
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = true
             layoutParams = LinearLayout.LayoutParams(
@@ -460,8 +722,8 @@ class VoiceFlowImeService : InputMethodService() {
         transcriptScrollView = scroll
 
         val transcriptTv = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            setLineSpacing(dp(2f).toFloat(), 1.15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+            setLineSpacing(dp(3f).toFloat(), 1.18f)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -478,51 +740,160 @@ class VoiceFlowImeService : InputMethodService() {
 
     private fun updateTranscriptView(text: String) {
         val tv = liveTranscriptView ?: return
+        val palette = themePalette()
         val clean = text.trim()
         if (clean.isEmpty()) {
             tv.text = "Live transcription appears here..."
-            tv.setTextColor(Color.parseColor("#64748B"))
+            tv.setTextColor(palette.hintTextColor)
         } else {
             tv.text = clean
-            tv.setTextColor(Color.parseColor("#F8FAFC"))
+            tv.setTextColor(palette.primaryTextColor)
             transcriptScrollView?.post {
                 transcriptScrollView?.fullScroll(View.FOCUS_DOWN)
             }
         }
     }
 
-    private fun openClipboardDeck() {
-        runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
-            if (!clipText.isNullOrBlank()) {
-                val vault = VoiceFlowApp.instance.clipboardVault
-                if (vault.clips.value.none { it.text == clipText }) {
-                    vault.saveClip(clipText, pinned = false, source = "System")
-                }
-            }
+    // -------------------------------------------------------------------------
+    // DECK 2: TONES (Scrollable 5-Tone Stack with Copy & Recreate)
+    // -------------------------------------------------------------------------
+
+    private fun toggleOrOpenTonesDeck() {
+        if (isPasswordField()) {
+            DictationBus.showFeedback("Disabled on password fields", isError = true)
+            return
         }
-        currentDeck = DeckMode.CLIPBOARD
-        renderDeck()
+        if (currentDeck == DeckMode.TONES) {
+            switchDeck(DeckMode.VOICE)
+            return
+        }
+        if (DictationBus.isSessionActive()) {
+            DictationForegroundService.stopAndInsert(this, overrideStyle = RefinementStyle.POLISH)
+            return
+        }
+        val source = readSelectedOrAllFieldText()
+            .ifBlank { lastTranscriptText.trim() }
+            .ifBlank { readSystemClipboardText() }
+        tonesSourceText = source
+        tonesError = null
+        tonesResults.clear()
+        tonesRecreating.clear()
+        switchDeck(DeckMode.TONES)
+        if (source.isNotBlank()) {
+            generateAllFiveTones(source)
+        }
     }
 
-    private fun buildClipboardDeckView(): View {
-        val vault = VoiceFlowApp.instance.clipboardVault
-        val clips = vault.clips.value
-        val pinnedCount = clips.count { it.pinned }
+    private fun generateAllFiveTones(source: String) {
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        val provider = cfg.activeRewriteProvider()
+        val isLocal = provider?.type == ApiProviderType.LOCAL_ON_DEVICE
+        val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
+        val modelId = cfg.activeRewriteModelId
 
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16f).toFloat()
-                setColor(Color.parseColor("#101522"))
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(210f)
-            )
+        if (provider == null || modelId.isBlank() || (!isLocal && apiKey.isBlank())) {
+            tonesLoading = false
+            tonesError = "Configure a rewrite model & API key (or local model) in VoiceFlow Models."
+            renderDeck()
+            return
         }
+        if (isLocal && !app.localModels.isDownloaded(modelId)) {
+            tonesLoading = false
+            tonesError = "Download your local rewrite model in VoiceFlow Models first."
+            renderDeck()
+            return
+        }
+
+        tonesLoading = true
+        tonesError = null
+        tonesResults.clear()
+        renderDeck()
+
+        serviceScope?.launch {
+            val rewriter = PhraseRewriteService(app.httpClient)
+            val outcome = rewriter.rewriteAllFiveTones(
+                provider = provider,
+                apiKey = apiKey,
+                modelId = modelId,
+                inputText = source,
+                customVocabulary = cfg.customVocabulary,
+                effort = cfg.rewriteThinkingEffort,
+                onToneProgress = { style, text ->
+                    serviceScope?.launch {
+                        tonesResults[style] = text
+                        if (currentDeck == DeckMode.TONES) renderDeck()
+                    }
+                }
+            )
+            tonesLoading = false
+            outcome.onSuccess { res ->
+                res.tones.forEach { (style, text) -> tonesResults[style] = text }
+                app.usageStats.recordCall(
+                    callType = UsageCallType.REWRITE,
+                    modelId = modelId,
+                    inputTokens = res.usage.inputTokens,
+                    outputTokens = res.usage.outputTokens,
+                    audioSeconds = 0.0,
+                    usdToInrRate = cfg.usdToInrRate
+                )
+            }.onFailure { err ->
+                tonesError = err.message ?: "Failed to generate tones."
+            }
+            if (currentDeck == DeckMode.TONES) renderDeck()
+        }
+    }
+
+    private fun recreateTone(style: RefinementStyle) {
+        val source = tonesSourceText.trim()
+        if (source.isEmpty() || style in tonesRecreating) return
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        val provider = cfg.activeRewriteProvider() ?: return
+        val isLocal = provider.type == ApiProviderType.LOCAL_ON_DEVICE
+        val apiKey = app.keyStore.getApiKey(provider.id).orEmpty()
+        val modelId = cfg.activeRewriteModelId
+        if (modelId.isBlank() || (!isLocal && apiKey.isBlank())) return
+
+        val prev = tonesResults[style].orEmpty()
+        tonesRecreating.add(style)
+        renderDeck()
+
+        serviceScope?.launch {
+            val rewriter = PhraseRewriteService(app.httpClient)
+            val result = rewriter.recreateSingleTone(
+                provider = provider,
+                apiKey = apiKey,
+                modelId = modelId,
+                inputText = source,
+                style = style,
+                previousVariant = prev,
+                customVocabulary = cfg.customVocabulary,
+                effort = cfg.rewriteThinkingEffort
+            )
+            tonesRecreating.remove(style)
+            result.onSuccess { outcome ->
+                if (outcome.text.isNotBlank()) {
+                    tonesResults[style] = outcome.text
+                }
+                app.usageStats.recordCall(
+                    callType = UsageCallType.REWRITE,
+                    modelId = modelId,
+                    inputTokens = outcome.usage.inputTokens,
+                    outputTokens = outcome.usage.outputTokens,
+                    audioSeconds = 0.0,
+                    usdToInrRate = cfg.usdToInrRate
+                )
+            }.onFailure { err ->
+                DictationBus.showFeedback(err.message ?: "Recreate failed", isError = true)
+            }
+            if (currentDeck == DeckMode.TONES) renderDeck()
+        }
+    }
+
+    private fun buildTonesDeckView(): View {
+        val palette = themePalette()
+        val box = deckContainer()
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -534,8 +905,191 @@ class VoiceFlowImeService : InputMethodService() {
         }
         header.addView(
             TextView(this).apply {
-                text = "Clipboard · ${clips.size} clips ($pinnedCount pinned)"
-                setTextColor(Color.WHITE)
+                text = "All 5 Tones"
+                setTextColor(palette.primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        if (tonesSourceText.isNotBlank()) {
+            header.addView(makeTinyTagBtn("↻ All", palette.accentTextColor) {
+                generateAllFiveTones(tonesSourceText)
+            })
+            header.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+        }
+        header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
+            switchDeck(DeckMode.VOICE)
+        })
+        box.addView(header)
+
+        if (tonesSourceText.isBlank()) {
+            box.addView(
+                TextView(this).apply {
+                    text = "Type, highlight, or dictate text first, then tap Tones to compare Polish, Professional, Compact, Elaborate & Casual side by side."
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
+                }
+            )
+            return box
+        }
+
+        if (tonesError != null && tonesResults.isEmpty()) {
+            box.addView(
+                TextView(this).apply {
+                    text = tonesError
+                    setTextColor(Color.parseColor("#E89B9B"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(14f), dp(4f), dp(14f))
+                }
+            )
+            return box
+        }
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val mutedToneColors = mapOf(
+            RefinementStyle.POLISH to Color.parseColor("#7397C7"),
+            RefinementStyle.PROFESSIONAL to Color.parseColor("#8D86B8"),
+            RefinementStyle.COMPACT to Color.parseColor("#C2A96B"),
+            RefinementStyle.ELABORATE to Color.parseColor("#BA7F7A"),
+            RefinementStyle.CASUAL to Color.parseColor("#6FA384")
+        )
+
+        RefinementStyle.TONE_STACK_STYLES.forEach { style ->
+            val value = tonesResults[style]
+            val isUpdating = style in tonesRecreating || (tonesLoading && value == null)
+            val dotColor = mutedToneColors[style] ?: palette.accentTextColor
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(palette.cardColor)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(7f) }
+                setOnClickListener {
+                    if (!value.isNullOrBlank()) {
+                        replaceFieldOrInsert(value)
+                        DictationBus.showFeedback("${style.label} inserted", isError = false, durationMs = 900L)
+                    }
+                }
+            }
+
+            val cardHeader = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(4f) }
+            }
+            cardHeader.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(dotColor)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(8f), dp(8f)).apply { rightMargin = dp(7f) }
+            })
+            cardHeader.addView(
+                TextView(this).apply {
+                    text = style.label
+                    setTextColor(dotColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+            )
+            cardHeader.addView(makeTinyTagBtn("Copy", palette.secondaryTextColor) {
+                if (!value.isNullOrBlank()) {
+                    copyToSystemClipboard(value)
+                    VoiceFlowApp.instance.clipboardVault.saveClip(value, pinned = false, source = style.label)
+                    DictationBus.showFeedback("Copied", isError = false, durationMs = 800L)
+                }
+            })
+            cardHeader.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+            cardHeader.addView(makeTinyTagBtn(if (style in tonesRecreating) "..." else "↻ Recreate", palette.accentTextColor) {
+                recreateTone(style)
+            })
+            card.addView(cardHeader)
+
+            if (isUpdating && value.isNullOrBlank()) {
+                val loadRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                loadRow.addView(ProgressBar(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(14f), dp(14f))
+                })
+                loadRow.addView(TextView(this).apply {
+                    text = "Generating ${style.label.lowercase()}..."
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    setPadding(dp(8f), 0, 0, 0)
+                })
+                card.addView(loadRow)
+            } else {
+                card.addView(
+                    TextView(this).apply {
+                        text = if (style in tonesRecreating) "Refreshing..." else value.orEmpty()
+                        setTextColor(if (style in tonesRecreating) palette.secondaryTextColor else palette.primaryTextColor)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                        setLineSpacing(dp(2f).toFloat(), 1.12f)
+                    }
+                )
+            }
+            listCol.addView(card)
+        }
+        scroll.addView(listCol)
+        box.addView(scroll)
+        return box
+    }
+
+    // -------------------------------------------------------------------------
+    // DECK 3: CLIPBOARD VAULT
+    // -------------------------------------------------------------------------
+
+    private fun openClipboardDeck() {
+        runCatching {
+            val clipText = readSystemClipboardText()
+            if (clipText.isNotBlank()) {
+                val vault = VoiceFlowApp.instance.clipboardVault
+                if (vault.clips.value.none { it.text == clipText }) {
+                    vault.saveClip(clipText, pinned = false, source = "System")
+                }
+            }
+        }
+        switchDeck(DeckMode.CLIPBOARD)
+    }
+
+    private fun buildClipboardDeckView(): View {
+        val palette = themePalette()
+        val vault = VoiceFlowApp.instance.clipboardVault
+        val clips = vault.clips.value
+        val pinnedCount = clips.count { it.pinned }
+        val box = deckContainer()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8f) }
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "Clipboard · ${clips.size} ($pinnedCount pinned)"
+                setTextColor(palette.primaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -544,7 +1098,7 @@ class VoiceFlowImeService : InputMethodService() {
         val selText = currentInputConnection?.getSelectedText(0)?.toString()?.trim().orEmpty()
         if (selText.isNotEmpty() && !isPasswordField()) {
             header.addView(
-                makeTinyTagBtn("Pin Sel", Color.parseColor("#FDE047")) {
+                makeTinyTagBtn("Pin Sel", Color.parseColor("#C2A96B")) {
                     vault.saveClip(selText, pinned = true, source = "Selection")
                     renderDeck()
                 }
@@ -553,7 +1107,7 @@ class VoiceFlowImeService : InputMethodService() {
         }
         if (clips.any { !it.pinned }) {
             header.addView(
-                makeTinyTagBtn("Clear", Color.parseColor("#F87171")) {
+                makeTinyTagBtn("Clear", Color.parseColor("#CC8585")) {
                     vault.clearUnpinned()
                     renderDeck()
                 }
@@ -561,9 +1115,8 @@ class VoiceFlowImeService : InputMethodService() {
             header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
         }
         header.addView(
-            makeTinyTagBtn("Back", Color.parseColor("#60A5FA")) {
-                currentDeck = DeckMode.VOICE
-                renderDeck()
+            makeTinyTagBtn("Back", palette.secondaryTextColor) {
+                switchDeck(DeckMode.VOICE)
             }
         )
         box.addView(header)
@@ -572,7 +1125,7 @@ class VoiceFlowImeService : InputMethodService() {
             box.addView(
                 TextView(this).apply {
                     text = "No saved clips yet.\nCopy text or highlight text in any app → VoiceFlow → Pin Clip to save it here."
-                    setTextColor(Color.parseColor("#94A3B8"))
+                    setTextColor(palette.secondaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
                 }
@@ -580,18 +1133,10 @@ class VoiceFlowImeService : InputMethodService() {
         } else {
             val scroll = ScrollView(this).apply {
                 isVerticalScrollBarEnabled = true
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             }
-            val listCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            clips.forEach { clip ->
-                listCol.addView(buildClipItemCard(clip))
-            }
+            val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            clips.forEach { listCol.addView(buildClipItemCard(it)) }
             scroll.addView(listCol)
             box.addView(scroll)
         }
@@ -599,18 +1144,19 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     private fun buildClipItemCard(clip: ClipboardClip): View {
+        val palette = themePalette()
         val vault = VoiceFlowApp.instance.clipboardVault
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+            setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
             background = GradientDrawable().apply {
-                cornerRadius = dp(10f).toFloat()
-                setColor(if (clip.pinned) Color.argb(65, 251, 188, 5) else Color.parseColor("#182032"))
+                cornerRadius = dp(12f).toFloat()
+                setColor(if (clip.pinned) palette.cardHighlightColor else palette.cardColor)
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6f) }
+            ).apply { bottomMargin = dp(7f) }
             setOnClickListener {
                 currentInputConnection?.commitText(clip.text, 1)
                 DictationBus.showFeedback("Inserted", isError = false, durationMs = 800L)
@@ -619,7 +1165,7 @@ class VoiceFlowImeService : InputMethodService() {
         card.addView(
             TextView(this).apply {
                 text = clip.text
-                setTextColor(Color.parseColor("#F8FAFC"))
+                setTextColor(palette.primaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -636,47 +1182,35 @@ class VoiceFlowImeService : InputMethodService() {
         row.addView(
             TextView(this).apply {
                 text = if (clip.pinned) "★ Pinned · ${clip.source}" else clip.source
-                setTextColor(if (clip.pinned) Color.parseColor("#FDE047") else Color.parseColor("#94A3B8"))
+                setTextColor(if (clip.pinned) Color.parseColor("#D4BA7A") else palette.secondaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
-        row.addView(
-            makeTinyTagBtn("Paste", Color.parseColor("#4ADE80")) {
-                currentInputConnection?.commitText(clip.text, 1)
-            }
-        )
+        row.addView(makeTinyTagBtn("Paste", Color.parseColor("#7AB893")) {
+            currentInputConnection?.commitText(clip.text, 1)
+        })
         row.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
-        row.addView(
-            makeTinyTagBtn(if (clip.pinned) "Unpin" else "Pin", Color.parseColor("#FDE047")) {
-                vault.togglePin(clip.id)
-                renderDeck()
-            }
-        )
+        row.addView(makeTinyTagBtn(if (clip.pinned) "Unpin" else "Pin", Color.parseColor("#C9B174")) {
+            vault.togglePin(clip.id)
+            renderDeck()
+        })
         row.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
-        row.addView(
-            makeTinyTagBtn("✕", Color.parseColor("#F87171")) {
-                vault.delete(clip.id)
-                renderDeck()
-            }
-        )
+        row.addView(makeTinyTagBtn("✕", Color.parseColor("#CC8585")) {
+            vault.delete(clip.id)
+            renderDeck()
+        })
         card.addView(row)
         return card
     }
 
+    // -------------------------------------------------------------------------
+    // DECK 4: SUMMARY
+    // -------------------------------------------------------------------------
+
     private fun buildSummaryDeckView(): View {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16f).toFloat()
-                setColor(Color.parseColor("#101522"))
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(185f)
-            )
-        }
+        val palette = themePalette()
+        val box = deckContainer()
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -689,18 +1223,15 @@ class VoiceFlowImeService : InputMethodService() {
         header.addView(
             TextView(this).apply {
                 text = "Summary · $summaryTitle"
-                setTextColor(Color.parseColor("#FBBC05"))
+                setTextColor(Color.parseColor("#C9B174"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
-        header.addView(
-            makeTinyTagBtn("Back", Color.parseColor("#CBD5E1")) {
-                currentDeck = DeckMode.VOICE
-                renderDeck()
-            }
-        )
+        header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
+            switchDeck(DeckMode.VOICE)
+        })
         box.addView(header)
 
         if (summaryLoading) {
@@ -714,25 +1245,21 @@ class VoiceFlowImeService : InputMethodService() {
             })
             loadRow.addView(TextView(this).apply {
                 text = "Summarizing into bullet points..."
-                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextColor(palette.secondaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setPadding(dp(10f), 0, 0, 0)
             })
             box.addView(loadRow)
         } else {
             val scroll = ScrollView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             }
             scroll.addView(
                 TextView(this).apply {
                     text = summaryBody
-                    setTextColor(if (summaryIsError) Color.parseColor("#FCA5A5") else Color.parseColor("#F1F5F9"))
+                    setTextColor(if (summaryIsError) Color.parseColor("#E89B9B") else palette.primaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setLineSpacing(dp(2f).toFloat(), 1.12f)
+                    setLineSpacing(dp(2f).toFloat(), 1.15f)
                 }
             )
             box.addView(scroll)
@@ -745,24 +1272,21 @@ class VoiceFlowImeService : InputMethodService() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { topMargin = dp(8f) }
                 }
-                btnRow.addView(makeTinyTagBtn("Copy", Color.parseColor("#60A5FA")) {
+                btnRow.addView(makeTinyTagBtn("Copy", palette.accentTextColor) {
                     copyToSystemClipboard(summaryBody)
                     VoiceFlowApp.instance.clipboardVault.saveClip(summaryBody, pinned = false, source = "Summary")
-                    currentDeck = DeckMode.VOICE
-                    renderDeck()
+                    switchDeck(DeckMode.VOICE)
                 })
                 btnRow.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
-                btnRow.addView(makeTinyTagBtn("Pin Clip", Color.parseColor("#FDE047")) {
+                btnRow.addView(makeTinyTagBtn("Pin Clip", Color.parseColor("#C9B174")) {
                     copyToSystemClipboard(summaryBody)
                     VoiceFlowApp.instance.clipboardVault.saveClip(summaryBody, pinned = true, source = "Summary")
-                    currentDeck = DeckMode.VOICE
-                    renderDeck()
+                    switchDeck(DeckMode.VOICE)
                 })
                 btnRow.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
-                btnRow.addView(makeTinyTagBtn("Insert", Color.parseColor("#4ADE80")) {
+                btnRow.addView(makeTinyTagBtn("Insert", Color.parseColor("#7AB893")) {
                     currentInputConnection?.commitText(summaryBody, 1)
-                    currentDeck = DeckMode.VOICE
-                    renderDeck()
+                    switchDeck(DeckMode.VOICE)
                 })
                 box.addView(btnRow)
             }
@@ -771,32 +1295,743 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     // -------------------------------------------------------------------------
-    // Dictation / Rewrite / Summarize via InputConnection
+    // DECK 5: SNIPPETS (0ms Offline Templates)
     // -------------------------------------------------------------------------
 
-    private fun triggerToneAction(style: RefinementStyle) {
+    private fun buildSnippetsDeckView(): View {
+        val palette = themePalette()
+        val store = VoiceFlowApp.instance.snippets
+        val items = store.snippets.value
+        val box = deckContainer()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8f) }
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "Snippets · ${items.size} (0ms offline)"
+                setTextColor(palette.primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        header.addView(makeTinyTagBtn("+ Save Text", Color.parseColor("#7AB893")) {
+            val txt = readSelectedOrAllFieldText()
+                .ifBlank { lastTranscriptText.trim() }
+                .ifBlank { readSystemClipboardText() }
+            if (txt.isBlank()) {
+                DictationBus.showFeedback("Type or copy text first to save", isError = true)
+            } else {
+                store.saveSnippet(title = txt.lineSequence().firstOrNull()?.take(24).orEmpty(), body = txt)
+                DictationBus.showFeedback("Snippet saved", isError = false, durationMs = 900L)
+                renderDeck()
+            }
+        })
+        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
+            switchDeck(DeckMode.VOICE)
+        })
+        box.addView(header)
+
+        if (items.isEmpty()) {
+            box.addView(
+                TextView(this).apply {
+                    text = "No snippets saved yet.\nTap \"+ Save Text\" above or add templates with voice triggers inside VoiceFlow → Settings."
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
+                }
+            )
+        } else {
+            val scroll = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = true
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            items.forEach { snippet ->
+                listCol.addView(buildSnippetCard(snippet))
+            }
+            scroll.addView(listCol)
+            box.addView(scroll)
+        }
+        return box
+    }
+
+    private fun buildSnippetCard(snippet: SavedSnippet): View {
+        val palette = themePalette()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12f).toFloat()
+                setColor(palette.cardColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(7f) }
+            setOnClickListener {
+                currentInputConnection?.commitText(snippet.body, 1)
+                DictationBus.showFeedback("Inserted", isError = false, durationMs = 700L)
+            }
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(
+            TextView(this).apply {
+                text = if (snippet.trigger.isNotBlank()) "${snippet.title}  ·  \"${snippet.trigger}\"" else snippet.title
+                setTextColor(Color.parseColor("#81B89A"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        titleRow.addView(makeTinyTagBtn("Copy", palette.secondaryTextColor) {
+            copyToSystemClipboard(snippet.body)
+            DictationBus.showFeedback("Copied", isError = false, durationMs = 700L)
+        })
+        titleRow.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        titleRow.addView(makeTinyTagBtn("✕", Color.parseColor("#CC8585")) {
+            VoiceFlowApp.instance.snippets.delete(snippet.id)
+            renderDeck()
+        })
+        card.addView(titleRow)
+        card.addView(
+            TextView(this).apply {
+                text = snippet.body
+                setTextColor(palette.primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(3f), 0, 0)
+            }
+        )
+        return card
+    }
+
+    // -------------------------------------------------------------------------
+    // DECK 6: REPLY (3-Option Smart Reply)
+    // -------------------------------------------------------------------------
+
+    private fun openReplyDeck() {
+        val source = readSelectedOrAllFieldText()
+            .ifBlank { readSystemClipboardText() }
+            .ifBlank { lastTranscriptText.trim() }
+        replySourceText = source
+        replyError = null
+        replyOptions = emptyList()
+        switchDeck(DeckMode.REPLY)
+        if (source.isNotBlank()) {
+            fetchSmartReplies(source)
+        }
+    }
+
+    private fun fetchSmartReplies(message: String) {
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        val provider = cfg.activeRewriteProvider()
+        val isLocal = provider?.type == ApiProviderType.LOCAL_ON_DEVICE
+        val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
+        val modelId = cfg.activeRewriteModelId
+
+        if (provider == null || modelId.isBlank() || (!isLocal && apiKey.isBlank())) {
+            replyLoading = false
+            replyError = "Configure a rewrite model & API key (or local model) in VoiceFlow Models."
+            renderDeck()
+            return
+        }
+        if (isLocal && !app.localModels.isDownloaded(modelId)) {
+            replyLoading = false
+            replyError = "Download your local rewrite model in VoiceFlow Models first."
+            renderDeck()
+            return
+        }
+
+        replyLoading = true
+        replyError = null
+        replyOptions = emptyList()
+        renderDeck()
+
+        serviceScope?.launch {
+            val rewriter = PhraseRewriteService(app.httpClient)
+            val result = rewriter.generateSmartReplies(
+                provider = provider,
+                apiKey = apiKey,
+                modelId = modelId,
+                incomingMessage = message,
+                customVocabulary = cfg.customVocabulary,
+                effort = cfg.rewriteThinkingEffort
+            )
+            replyLoading = false
+            result.onSuccess { res ->
+                replyOptions = res.replies
+                app.usageStats.recordCall(
+                    callType = UsageCallType.REWRITE,
+                    modelId = modelId,
+                    inputTokens = res.usage.inputTokens,
+                    outputTokens = res.usage.outputTokens,
+                    audioSeconds = 0.0,
+                    usdToInrRate = cfg.usdToInrRate
+                )
+            }.onFailure { err ->
+                replyError = err.message ?: "Smart reply failed."
+            }
+            if (currentDeck == DeckMode.REPLY) renderDeck()
+        }
+    }
+
+    private fun buildReplyDeckView(): View {
+        val palette = themePalette()
+        val box = deckContainer()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6f) }
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "Smart Reply"
+                setTextColor(Color.parseColor("#A49AC9"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        if (replySourceText.isNotBlank()) {
+            header.addView(makeTinyTagBtn("↻ Refresh", palette.accentTextColor) {
+                fetchSmartReplies(replySourceText)
+            })
+            header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        }
+        header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
+            switchDeck(DeckMode.VOICE)
+        })
+        box.addView(header)
+
+        if (replySourceText.isNotBlank()) {
+            box.addView(
+                TextView(this).apply {
+                    text = "Replying to: \"$replySourceText\""
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(0, 0, 0, dp(6f))
+                }
+            )
+        } else {
+            box.addView(
+                TextView(this).apply {
+                    text = "Copy or select the message you want to reply to, then tap Reply."
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
+                }
+            )
+            return box
+        }
+
+        if (replyLoading) {
+            val loadRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4f), dp(24f), dp(4f), dp(24f))
+            }
+            loadRow.addView(ProgressBar(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f))
+            })
+            loadRow.addView(TextView(this).apply {
+                text = "Drafting 3 replies..."
+                setTextColor(palette.secondaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(10f), 0, 0, 0)
+            })
+            box.addView(loadRow)
+            return box
+        }
+
+        if (replyError != null) {
+            box.addView(
+                TextView(this).apply {
+                    text = replyError
+                    setTextColor(Color.parseColor("#E89B9B"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(12f), dp(4f), dp(12f))
+                }
+            )
+            return box
+        }
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        replyOptions.forEach { opt ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(palette.cardColor)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(7f) }
+                setOnClickListener {
+                    currentInputConnection?.commitText(opt.text, 1)
+                    DictationBus.showFeedback("Reply inserted", isError = false, durationMs = 800L)
+                }
+            }
+            val top = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            top.addView(
+                TextView(this).apply {
+                    text = opt.label
+                    setTextColor(Color.parseColor("#A49AC9"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+            )
+            top.addView(makeTinyTagBtn("Copy", palette.secondaryTextColor) {
+                copyToSystemClipboard(opt.text)
+                DictationBus.showFeedback("Copied", isError = false, durationMs = 700L)
+            })
+            card.addView(top)
+            card.addView(
+                TextView(this).apply {
+                    text = opt.text
+                    setTextColor(palette.primaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(0, dp(3f), 0, 0)
+                }
+            )
+            listCol.addView(card)
+        }
+        scroll.addView(listCol)
+        box.addView(scroll)
+        return box
+    }
+
+    // -------------------------------------------------------------------------
+    // DECK 7: TRANSLATE
+    // -------------------------------------------------------------------------
+
+    private fun openTranslateDeck() {
+        translateTargetLang = VoiceFlowApp.instance.settings.current.translateTargetLanguage
+        translateSourceText = readSelectedOrAllFieldText()
+            .ifBlank { lastTranscriptText.trim() }
+            .ifBlank { readSystemClipboardText() }
+        translateResultText = ""
+        translateError = null
+        switchDeck(DeckMode.TRANSLATE)
+        if (translateSourceText.isNotBlank()) {
+            runTranslate(translateSourceText, translateTargetLang)
+        }
+    }
+
+    private fun runTranslate(source: String, targetLang: String) {
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        val provider = cfg.activeRewriteProvider()
+        val isLocal = provider?.type == ApiProviderType.LOCAL_ON_DEVICE
+        val apiKey = provider?.let { app.keyStore.getApiKey(it.id) }.orEmpty()
+        val modelId = cfg.activeRewriteModelId
+
+        if (provider == null || modelId.isBlank() || (!isLocal && apiKey.isBlank())) {
+            translateLoading = false
+            translateError = "Configure a rewrite model & API key (or local model) in VoiceFlow Models."
+            renderDeck()
+            return
+        }
+        if (isLocal && !app.localModels.isDownloaded(modelId)) {
+            translateLoading = false
+            translateError = "Download your local rewrite model in VoiceFlow Models first."
+            renderDeck()
+            return
+        }
+
+        translateTargetLang = targetLang
+        app.settings.setTranslateTargetLanguage(targetLang)
+        translateLoading = true
+        translateError = null
+        translateResultText = ""
+        renderDeck()
+
+        serviceScope?.launch {
+            val rewriter = PhraseRewriteService(app.httpClient)
+            val result = rewriter.translateText(
+                provider = provider,
+                apiKey = apiKey,
+                modelId = modelId,
+                inputText = source,
+                targetLanguage = targetLang,
+                effort = cfg.rewriteThinkingEffort
+            )
+            translateLoading = false
+            result.onSuccess { res ->
+                translateResultText = res.text
+                app.usageStats.recordCall(
+                    callType = UsageCallType.REWRITE,
+                    modelId = modelId,
+                    inputTokens = res.usage.inputTokens,
+                    outputTokens = res.usage.outputTokens,
+                    audioSeconds = 0.0,
+                    usdToInrRate = cfg.usdToInrRate
+                )
+            }.onFailure { err ->
+                translateError = err.message ?: "Translation failed."
+            }
+            if (currentDeck == DeckMode.TRANSLATE) renderDeck()
+        }
+    }
+
+    private fun buildTranslateDeckView(): View {
+        val palette = themePalette()
+        val box = deckContainer()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6f) }
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "Translate → $translateTargetLang"
+                setTextColor(Color.parseColor("#7DAEC9"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
+            switchDeck(DeckMode.VOICE)
+        })
+        box.addView(header)
+
+        // Language chips strip
+        val langScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8f) }
+        }
+        val langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val langs = listOf("English", "Hindi", "Telugu", "Tamil", "Spanish", "French")
+        langs.forEachIndexed { idx, lang ->
+            if (idx > 0) langRow.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+            val isSelected = lang.equals(translateTargetLang, ignoreCase = true)
+            langRow.addView(
+                makeTinyTagBtn(
+                    label = lang,
+                    tint = if (isSelected) Color.WHITE else palette.secondaryTextColor
+                ) {
+                    if (translateSourceText.isNotBlank()) {
+                        runTranslate(translateSourceText, lang)
+                    } else {
+                        translateTargetLang = lang
+                        VoiceFlowApp.instance.settings.setTranslateTargetLanguage(lang)
+                        renderDeck()
+                    }
+                }
+            )
+        }
+        langScroll.addView(langRow)
+        box.addView(langScroll)
+
+        if (translateSourceText.isBlank()) {
+            box.addView(
+                TextView(this).apply {
+                    text = "Type, dictate, highlight, or copy any text (including Hinglish / regional), then tap Translate."
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(14f), dp(4f), dp(14f))
+                }
+            )
+            return box
+        }
+
+        if (translateLoading) {
+            val loadRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4f), dp(20f), dp(4f), dp(20f))
+            }
+            loadRow.addView(ProgressBar(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f))
+            })
+            loadRow.addView(TextView(this).apply {
+                text = "Translating into $translateTargetLang..."
+                setTextColor(palette.secondaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(10f), 0, 0, 0)
+            })
+            box.addView(loadRow)
+            return box
+        }
+
+        if (translateError != null) {
+            box.addView(
+                TextView(this).apply {
+                    text = translateError
+                    setTextColor(Color.parseColor("#E89B9B"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                }
+            )
+            return box
+        }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        scroll.addView(
+            TextView(this).apply {
+                text = translateResultText
+                setTextColor(palette.primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(dp(2f).toFloat(), 1.15f)
+            }
+        )
+        box.addView(scroll)
+
+        if (translateResultText.isNotBlank()) {
+            val actions = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8f) }
+            }
+            actions.addView(makeTinyTagBtn("Replace", Color.parseColor("#7AB893")) {
+                replaceFieldOrInsert(translateResultText)
+                switchDeck(DeckMode.VOICE)
+            })
+            actions.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+            actions.addView(makeTinyTagBtn("Insert", palette.accentTextColor) {
+                currentInputConnection?.commitText(translateResultText, 1)
+                switchDeck(DeckMode.VOICE)
+            })
+            actions.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+            actions.addView(makeTinyTagBtn("Copy", palette.secondaryTextColor) {
+                copyToSystemClipboard(translateResultText)
+                DictationBus.showFeedback("Copied", isError = false, durationMs = 700L)
+            })
+            box.addView(actions)
+        }
+        return box
+    }
+
+    // -------------------------------------------------------------------------
+    // DECK 8: SCRATCHPAD (Quick Voice Notes + 1-Tap Checklist)
+    // -------------------------------------------------------------------------
+
+    private fun buildScratchpadDeckView(): View {
+        val palette = themePalette()
+        val store = VoiceFlowApp.instance.scratchpad
+        val notes = store.notes.value
+        val box = deckContainer()
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8f) }
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "Scratchpad · Tap mic to capture"
+                setTextColor(Color.parseColor("#C2A78E"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+        )
+        header.addView(makeTinyTagBtn("+ Save Text", Color.parseColor("#7AB893")) {
+            val txt = readSelectedOrAllFieldText()
+                .ifBlank { lastTranscriptText.trim() }
+                .ifBlank { readSystemClipboardText() }
+            if (txt.isBlank()) {
+                DictationBus.showFeedback("Tap the mic below to record a note", isError = true)
+            } else {
+                store.addNote(txt)
+                renderDeck()
+            }
+        })
+        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
+            switchDeck(DeckMode.VOICE)
+        })
+        box.addView(header)
+
+        if (notes.isEmpty()) {
+            box.addView(
+                TextView(this).apply {
+                    text = "Your offline voice notes vault.\nTap the mic pill below while on Scratchpad to dictate notes directly here without typing into the app above."
+                    setTextColor(palette.secondaryTextColor)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
+                }
+            )
+        } else {
+            val scroll = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = true
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            notes.forEach { listCol.addView(buildScratchpadNoteCard(it)) }
+            scroll.addView(listCol)
+            box.addView(scroll)
+        }
+        return box
+    }
+
+    private fun buildScratchpadNoteCard(note: ScratchpadNote): View {
+        val palette = themePalette()
+        val isConverting = note.id in scratchpadConvertingIds
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12f).toFloat()
+                setColor(palette.cardColor)
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(7f) }
+        }
+        card.addView(
+            TextView(this).apply {
+                text = note.text
+                setTextColor(palette.primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setLineSpacing(dp(2f).toFloat(), 1.12f)
+            }
+        )
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6f) }
+        }
+        row.addView(makeTinyTagBtn(if (isConverting) "..." else "☐ Checklist", Color.parseColor("#C2A96B")) {
+            if (!isConverting) convertScratchpadNoteToChecklist(note)
+        })
+        row.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        row.addView(makeTinyTagBtn("Insert", Color.parseColor("#7AB893")) {
+            currentInputConnection?.commitText(note.text, 1)
+            DictationBus.showFeedback("Inserted", isError = false, durationMs = 700L)
+        })
+        row.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        row.addView(makeTinyTagBtn("Copy", palette.secondaryTextColor) {
+            copyToSystemClipboard(note.text)
+            DictationBus.showFeedback("Copied", isError = false, durationMs = 700L)
+        })
+        row.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        row.addView(makeTinyTagBtn("✕", Color.parseColor("#CC8585")) {
+            VoiceFlowApp.instance.scratchpad.delete(note.id)
+            renderDeck()
+        })
+        card.addView(row)
+        return card
+    }
+
+    private fun convertScratchpadNoteToChecklist(note: ScratchpadNote) {
+        val app = VoiceFlowApp.instance
+        val cfg = app.settings.current
+        val provider = cfg.activeRewriteProvider() ?: return
+        val isLocal = provider.type == ApiProviderType.LOCAL_ON_DEVICE
+        val apiKey = app.keyStore.getApiKey(provider.id).orEmpty()
+        val modelId = cfg.activeRewriteModelId
+        if (modelId.isBlank() || (!isLocal && apiKey.isBlank())) {
+            DictationBus.showFeedback("Configure a rewrite model in VoiceFlow Models", isError = true)
+            return
+        }
+
+        scratchpadConvertingIds.add(note.id)
+        renderDeck()
+
+        serviceScope?.launch {
+            val rewriter = PhraseRewriteService(app.httpClient)
+            val result = rewriter.convertToChecklist(
+                provider = provider,
+                apiKey = apiKey,
+                modelId = modelId,
+                rawNote = note.text,
+                effort = cfg.rewriteThinkingEffort
+            )
+            scratchpadConvertingIds.remove(note.id)
+            result.onSuccess { res ->
+                if (res.text.isNotBlank()) {
+                    app.scratchpad.updateNote(note.id, res.text)
+                }
+                app.usageStats.recordCall(
+                    callType = UsageCallType.REWRITE,
+                    modelId = modelId,
+                    inputTokens = res.usage.inputTokens,
+                    outputTokens = res.usage.outputTokens,
+                    audioSeconds = 0.0,
+                    usdToInrRate = cfg.usdToInrRate
+                )
+            }.onFailure { err ->
+                DictationBus.showFeedback(err.message ?: "Checklist failed", isError = true)
+            }
+            if (currentDeck == DeckMode.SCRATCHPAD) renderDeck()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Dictation / Quick Fix / Summarize via InputConnection
+    // -------------------------------------------------------------------------
+
+    private fun triggerQuickFix() {
         if (isPasswordField()) {
             DictationBus.showFeedback("Disabled on password fields", isError = true)
             return
         }
         if (currentDeck != DeckMode.VOICE) {
-            currentDeck = DeckMode.VOICE
-            renderDeck()
+            switchDeck(DeckMode.VOICE)
         }
         if (DictationBus.isSessionActive()) {
-            DictationForegroundService.stopAndInsert(this, overrideStyle = style)
+            DictationForegroundService.stopAndInsert(this, overrideStyle = RefinementStyle.NONE)
             return
         }
         val existing = readSelectedOrAllFieldText()
-        if (existing.isNotBlank()) {
-            lastUndoText = readAllFieldText()
-            undoButtonView?.visibility = View.VISIBLE
-            DictationForegroundService.rewriteExisting(this, existing, style)
-        } else {
-            lastTranscriptText = ""
-            updateTranscriptView("")
-            DictationForegroundService.startDictation(this, style)
+        if (existing.isBlank()) {
+            DictationBus.showFeedback("Type or select text to fix", isError = true)
+            return
         }
+        lastUndoText = readAllFieldText()
+        undoButtonView?.visibility = View.VISIBLE
+        DictationForegroundService.rewriteExisting(this, existing, RefinementStyle.NONE)
     }
 
     private fun triggerSummarizeFromBox() {
@@ -805,8 +2040,9 @@ class VoiceFlowImeService : InputMethodService() {
             return
         }
         val text = readSelectedOrAllFieldText()
+            .ifBlank { readSystemClipboardText() }
         if (text.isBlank()) {
-            DictationBus.showFeedback("Type or select text to summarize", isError = true)
+            DictationBus.showFeedback("Type, select, or copy text to summarize", isError = true)
             return
         }
         DictationForegroundService.summarizeText(this, text, "Draft")
@@ -821,35 +2057,35 @@ class VoiceFlowImeService : InputMethodService() {
             }
             is LiveBoxCommand.UpdateLiveText -> {
                 lastTranscriptText = cmd.text
+                if (captureNextCommitToScratchpad) {
+                    return
+                }
                 updateTranscriptView(cmd.text)
                 ic.setComposingText(cmd.text, 1)
                 DictationBus.lastLiveDirectSucceeded = true
             }
             is LiveBoxCommand.CommitFinalText -> {
+                if (captureNextCommitToScratchpad) {
+                    captureNextCommitToScratchpad = false
+                    if (cmd.text.isNotBlank()) {
+                        VoiceFlowApp.instance.scratchpad.addNote(cmd.text)
+                        DictationBus.showFeedback("Saved to Scratchpad", isError = false, durationMs = 1000L)
+                    }
+                    DictationBus.updateState(DictationState.Idle)
+                    if (currentDeck == DeckMode.SCRATCHPAD) renderDeck()
+                    return
+                }
                 lastTranscriptText = cmd.text
                 updateTranscriptView(cmd.text)
                 if (cmd.replaceWholeField) {
-                    val selected = ic.getSelectedText(0)?.toString()
-                    if (!selected.isNullOrEmpty()) {
-                        ic.commitText(cmd.text, 1)
-                    } else {
-                        val allText = readAllFieldText()
-                        if (lastUndoText == null && allText.isNotBlank()) {
-                            lastUndoText = allText
-                        }
-                        ic.beginBatchEdit()
-                        ic.finishComposingText()
-                        ic.performContextMenuAction(android.R.id.selectAll)
-                        ic.commitText(cmd.text, 1)
-                        ic.endBatchEdit()
-                    }
-                    undoButtonView?.visibility = if (lastUndoText != null) View.VISIBLE else View.GONE
+                    replaceFieldOrInsert(cmd.text)
                 } else {
                     ic.commitText(cmd.text, 1)
                 }
                 DictationBus.updateState(DictationState.Idle)
             }
             is LiveBoxCommand.RevertBaseline -> {
+                captureNextCommitToScratchpad = false
                 ic.setComposingText("", 1)
                 ic.finishComposingText()
             }
@@ -857,6 +2093,25 @@ class VoiceFlowImeService : InputMethodService() {
                 performUndoRewrite()
             }
         }
+    }
+
+    private fun replaceFieldOrInsert(text: String) {
+        val ic = currentInputConnection ?: return
+        val selected = ic.getSelectedText(0)?.toString()
+        if (!selected.isNullOrEmpty()) {
+            ic.commitText(text, 1)
+        } else {
+            val allText = readAllFieldText()
+            if (lastUndoText == null && allText.isNotBlank()) {
+                lastUndoText = allText
+            }
+            ic.beginBatchEdit()
+            ic.finishComposingText()
+            ic.performContextMenuAction(android.R.id.selectAll)
+            ic.commitText(text, 1)
+            ic.endBatchEdit()
+        }
+        undoButtonView?.visibility = if (lastUndoText != null) View.VISIBLE else View.GONE
     }
 
     private fun performUndoRewrite() {
@@ -890,6 +2145,11 @@ class VoiceFlowImeService : InputMethodService() {
         return (before + after).trim()
     }
 
+    private fun readSystemClipboardText(): String = runCatching {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
+    }.getOrDefault("")
+
     private fun isPasswordField(): Boolean {
         val inputType = currentInputEditorInfo?.inputType ?: return false
         val cls = inputType and InputType.TYPE_MASK_CLASS
@@ -919,26 +2179,27 @@ class VoiceFlowImeService : InputMethodService() {
 
     private fun updateStatusBanner(state: DictationState) {
         val tv = statusTextView ?: return
+        val palette = themePalette()
         when (state) {
             is DictationState.Idle -> {
                 tv.text = defaultReadyLabel()
-                tv.setTextColor(Color.parseColor("#94A3B8"))
+                tv.setTextColor(palette.secondaryTextColor)
             }
             is DictationState.Connecting -> {
                 tv.text = "Connecting..."
-                tv.setTextColor(Color.parseColor("#60A5FA"))
+                tv.setTextColor(palette.accentTextColor)
             }
             is DictationState.Listening -> {
                 tv.text = "Listening..."
-                tv.setTextColor(Color.parseColor("#4ADE80"))
+                tv.setTextColor(Color.parseColor("#7AB893"))
             }
             is DictationState.Processing -> {
                 tv.text = state.statusLabel
-                tv.setTextColor(Color.parseColor("#FBBC05"))
+                tv.setTextColor(Color.parseColor("#C9B174"))
             }
             is DictationState.Feedback -> {
                 tv.text = state.message
-                tv.setTextColor(if (state.isError) Color.parseColor("#F87171") else Color.parseColor("#4ADE80"))
+                tv.setTextColor(if (state.isError) Color.parseColor("#E08B8B") else Color.parseColor("#7AB893"))
             }
         }
     }
@@ -948,36 +2209,61 @@ class VoiceFlowImeService : InputMethodService() {
         return if (model.isBlank()) "Tap mic to dictate" else "Tap mic · $model"
     }
 
-    private fun makeShadowGlarePill(text: String, colors: IntArray, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            this.text = text
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setPadding(dp(13f), dp(8f), dp(13f), dp(8f))
-            elevation = dp(8f).toFloat()
+    private fun makeMutedGlarePill(
+        text: String,
+        colors: IntArray,
+        isActive: Boolean,
+        onClick: () -> Unit
+    ): View {
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(15f), dp(9.5f), dp(15f), dp(if (isActive) 6f else 9.5f))
+            elevation = dp(if (isActive) 7f else 5f).toFloat()
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 colors
             ).apply {
-                cornerRadius = dp(18f).toFloat()
+                cornerRadius = dp(20f).toFloat()
             }
             setOnClickListener { onClick() }
         }
+        wrapper.addView(
+            TextView(this).apply {
+                this.text = text
+                setTextColor(if (isActive) Color.WHITE else Color.parseColor("#DCE3EE"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                maxLines = 1
+            }
+        )
+        if (isActive) {
+            wrapper.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(215, 226, 232, 240))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(4f), dp(4f)).apply {
+                    topMargin = dp(2.5f)
+                }
+            })
+        }
+        return wrapper
     }
 
     private fun makeUtilityPill(label: String, tint: Int, onClick: () -> Unit): TextView {
+        val palette = themePalette()
         return TextView(this).apply {
             text = label
             setTextColor(tint)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
             background = GradientDrawable().apply {
-                cornerRadius = dp(13f).toFloat()
-                setColor(Color.parseColor("#141926"))
+                cornerRadius = dp(14f).toFloat()
+                setColor(palette.utilityBgColor)
             }
             setOnClickListener { onClick() }
         }
@@ -989,10 +2275,10 @@ class VoiceFlowImeService : InputMethodService() {
             setTextColor(tint)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-            setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+            setPadding(dp(8.5f), dp(4.5f), dp(8.5f), dp(4.5f))
             background = GradientDrawable().apply {
-                cornerRadius = dp(8f).toFloat()
-                setColor(Color.argb(42, Color.red(tint), Color.green(tint), Color.blue(tint)))
+                cornerRadius = dp(8.5f).toFloat()
+                setColor(Color.argb(38, Color.red(tint), Color.green(tint), Color.blue(tint)))
             }
             setOnClickListener { onClick() }
         }

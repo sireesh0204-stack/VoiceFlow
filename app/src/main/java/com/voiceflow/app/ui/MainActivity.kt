@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -74,10 +75,11 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            VoiceFlowTheme {
+            val appConfig by VoiceFlowApp.instance.settings.config.collectAsState()
+            VoiceFlowTheme(themeMode = appConfig.appThemeMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = VoiceFlowTokens.CanvasBase
+                    color = LocalVoiceFlowPalette.current.canvasBase
                 ) {
                     VoiceFlowScreen(
                         app = VoiceFlowApp.instance,

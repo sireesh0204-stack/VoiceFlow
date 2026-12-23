@@ -25,7 +25,10 @@ data class VoiceFlowConfig(
     val usdToInrRate: Float = ModelPricingCatalog.DEFAULT_USD_TO_INR,
     val voiceThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO,
     val rewriteThinkingEffort: ThinkingEffort = ThinkingEffort.AUTO,
-    val showInBrowsers: Boolean = true
+    val showInBrowsers: Boolean = true,
+    val appThemeMode: AppThemeMode = AppThemeMode.GRAPHITE,
+    val keyboardHeightMode: KeyboardHeightMode = KeyboardHeightMode.STANDARD,
+    val translateTargetLanguage: String = "English"
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -108,6 +111,19 @@ class VoiceFlowSettings(private val appContext: Context) {
 
     fun setShowInBrowsers(enabled: Boolean) {
         update { it.copy(showInBrowsers = enabled) }
+    }
+
+    fun setAppThemeMode(mode: AppThemeMode) {
+        update { it.copy(appThemeMode = mode) }
+    }
+
+    fun setKeyboardHeightMode(mode: KeyboardHeightMode) {
+        update { it.copy(keyboardHeightMode = mode) }
+    }
+
+    fun setTranslateTargetLanguage(lang: String) {
+        val cleaned = lang.trim().ifBlank { "English" }
+        update { it.copy(translateTargetLanguage = cleaned) }
     }
 
     fun setUseDifferentRewriteProvider(enabled: Boolean) {
@@ -345,7 +361,19 @@ class VoiceFlowSettings(private val appContext: Context) {
                     prefs.getString(KEY_REWRITE_THINKING_EFFORT, ThinkingEffort.AUTO.name)!!
                 )
             }.getOrDefault(ThinkingEffort.AUTO),
-            showInBrowsers = prefs.getBoolean(KEY_SHOW_IN_BROWSERS, true)
+            showInBrowsers = prefs.getBoolean(KEY_SHOW_IN_BROWSERS, true),
+            appThemeMode = runCatching {
+                AppThemeMode.valueOf(
+                    prefs.getString(KEY_APP_THEME_MODE, AppThemeMode.GRAPHITE.name)!!
+                )
+            }.getOrDefault(AppThemeMode.GRAPHITE),
+            keyboardHeightMode = runCatching {
+                KeyboardHeightMode.valueOf(
+                    prefs.getString(KEY_KEYBOARD_HEIGHT_MODE, KeyboardHeightMode.STANDARD.name)!!
+                )
+            }.getOrDefault(KeyboardHeightMode.STANDARD),
+            translateTargetLanguage = prefs.getString(KEY_TRANSLATE_TARGET_LANG, "English")
+                ?.trim()?.ifBlank { "English" } ?: "English"
         )
     }
 
@@ -371,6 +399,9 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putString(KEY_VOICE_THINKING_EFFORT, config.voiceThinkingEffort.name)
             .putString(KEY_REWRITE_THINKING_EFFORT, config.rewriteThinkingEffort.name)
             .putBoolean(KEY_SHOW_IN_BROWSERS, config.showInBrowsers)
+            .putString(KEY_APP_THEME_MODE, config.appThemeMode.name)
+            .putString(KEY_KEYBOARD_HEIGHT_MODE, config.keyboardHeightMode.name)
+            .putString(KEY_TRANSLATE_TARGET_LANG, config.translateTargetLanguage)
             .apply()
     }
 
@@ -397,5 +428,8 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_VOICE_THINKING_EFFORT = "voice_thinking_effort"
         private const val KEY_REWRITE_THINKING_EFFORT = "rewrite_thinking_effort"
         private const val KEY_SHOW_IN_BROWSERS = "show_in_browsers"
+        private const val KEY_APP_THEME_MODE = "app_theme_mode"
+        private const val KEY_KEYBOARD_HEIGHT_MODE = "keyboard_height_mode"
+        private const val KEY_TRANSLATE_TARGET_LANG = "translate_target_lang"
     }
 }

@@ -30,6 +30,21 @@ data class RewriteOutcome(
     val usage: RewriteUsage = RewriteUsage()
 )
 
+data class SmartReplyOption(
+    val label: String,
+    val text: String
+)
+
+data class FiveTonesOutcome(
+    val tones: Map<RefinementStyle, String>,
+    val usage: RewriteUsage = RewriteUsage()
+)
+
+data class SmartRepliesOutcome(
+    val replies: List<SmartReplyOption>,
+    val usage: RewriteUsage = RewriteUsage()
+)
+
 class PhraseRewriteService(private val client: OkHttpClient) {
 
     suspend fun rewrite(
@@ -66,15 +81,267 @@ class PhraseRewriteService(private val client: OkHttpClient) {
                 IllegalStateException("Select a rewrite model in VoiceFlow settings.")
             )
         }
+        val systemPrompt = buildSystemPrompt(style, customVocabulary)
+        return@withContext executeRawPrompt(
+            provider = provider,
+            apiKey = apiKey,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            inputText = cleaned,
+            effort = effort,
+            temperature = 0.2
+        )
+    }
+
+    suspend fun rewriteAllFiveTones(
+        provider: ApiProviderProfile,
+        apiKey: String,
+        modelId: String,
+        inputText: String,
+        customVocabulary: List<String> = emptyList(),
+        effort: ThinkingEffort = ThinkingEffort.AUTO,
+        onToneProgress: ((RefinementStyle, String) -> Unit)? = null
+    ): Result<FiveTonesOutcome> = withContext(Dispatchers.IO) {
+        val cleaned = inputText.trim()
+        if (cleaned.isEmpty()) return@withContext Result.success(FiveTonesOutcome(emptyMap()))
+        if (modelId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Select a rewrite model in VoiceFlow Models."))
+        }
+
+        if (provider.type == ApiProviderType.LOCAL_ON_DEVICE) {
+            val map = linkedMapOf<RefinementStyle, String>()
+            for (style in RefinementStyle.TONE_STACK_STYLES) {
+                try {
+                    val out = LocalLlmRewriteEngine.rewrite(
+                        modelId = modelId.trim(),
+                        inputText = cleaned,
+                        style = style,
+                        customVocabulary = customVocabulary
+                    )
+                    val clean = cleanOutput(out)
+                    if (clean.isNotEmpty()) {
+                        map[style] = clean
+                        onToneProgress?.invoke(style, clean)
+                    }
+                } catch (e: Exception) {
+                    if (map.isEmpty()) {
+                        return@withContext Result.failure(IllegalStateException(e.message ?: "Local tone generation failed"))
+                    }
+                }
+            }
+            return@withContext Result.success(FiveTonesOutcome(tones = map))
+        }
+
+        val vocabLine = if (customVocabulary.isNotEmpty()) {
+            "\nPreserve these exact spellings/terms if applicable: ${customVocabulary.take(100).joinToString(", ")}."
+        } else {
+            ""
+        }
+        val systemPrompt = """
+            You are an instant voice-dictation tone editor inside a mobile keyboard.
+            Rewrite the user's message in ALL 5 styles below and return ONLY a single valid JSON object with these exact keys:
+            {
+              "polish": "Crisp natural phrasing with clean grammar, same length and meaning.",
+              "professional": "Clear, polite, direct workplace tone with short clean sentences.",
+              "compact": "Shortest, punchiest version keeping every key fact, time, and number.",
+              "elaborate": "Clearer, fuller message with natural flow and zero fluff.",
+              "casual": "Warm, relaxed, natural texting tone with zero forced slang."
+            }$vocabLine
+            Strict rules:
+            - Output ONLY raw valid JSON (no markdown fences, no commentary).
+            - NEVER use em-dashes (—), en-dashes (–), or double hyphens (--).
+            - Sound like a real human typing on their phone. Keep the same language as the input.
+        """.trimIndent()
+
+        executeRawPrompt(
+            provider = provider,
+            apiKey = apiKey,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            inputText = cleaned,
+            effort = effort,
+            temperature = 0.35,
+            applyOutputCleaner = false
+        ).mapCatching { outcome ->
+            val parsed = parseFiveTonesJson(outcome.text)
+            if (parsed.isEmpty()) {
+                throw IllegalStateException("Could not parse 5 tones from model response.")
+            }
+            parsed.forEach { (style, text) -> onToneProgress?.invoke(style, text) }
+            FiveTonesOutcome(tones = parsed, usage = outcome.usage)
+        }
+    }
+
+    suspend fun recreateSingleTone(
+        provider: ApiProviderProfile,
+        apiKey: String,
+        modelId: String,
+        inputText: String,
+        style: RefinementStyle,
+        previousVariant: String,
+        customVocabulary: List<String> = emptyList(),
+        effort: ThinkingEffort = ThinkingEffort.AUTO
+    ): Result<RewriteOutcome> {
+        val cleaned = inputText.trim()
+        if (cleaned.isEmpty()) return Result.success(RewriteOutcome(""))
+        val prev = previousVariant.trim().take(600)
+        val freshClause = if (prev.isNotEmpty()) {
+            "\nProduce a fresh, noticeably different phrasing from this previous version: \"$prev\"."
+        } else {
+            "\nProduce a fresh, natural phrasing."
+        }
+        val systemPrompt = buildSystemPrompt(style, customVocabulary) + freshClause
+        return executeRawPrompt(
+            provider = provider,
+            apiKey = apiKey,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            inputText = cleaned,
+            effort = effort,
+            temperature = 0.55
+        )
+    }
+
+    suspend fun generateSmartReplies(
+        provider: ApiProviderProfile,
+        apiKey: String,
+        modelId: String,
+        incomingMessage: String,
+        customVocabulary: List<String> = emptyList(),
+        effort: ThinkingEffort = ThinkingEffort.AUTO
+    ): Result<SmartRepliesOutcome> {
+        val cleaned = incomingMessage.trim()
+        if (cleaned.isEmpty()) {
+            return Result.failure(IllegalStateException("Select, type, or copy a message to reply to."))
+        }
+        val vocabLine = if (customVocabulary.isNotEmpty()) {
+            "\nUse these terms accurately if relevant: ${customVocabulary.take(50).joinToString(", ")}."
+        } else {
+            ""
+        }
+        val systemPrompt = if (provider.type == ApiProviderType.LOCAL_ON_DEVICE) {
+            """
+                Write 3 short mobile chat replies to the user's message. Format strictly as 3 lines:
+                1. Accept: <short positive reply>
+                2. Decline: <short polite decline>
+                3. Follow-up: <short follow-up question>$vocabLine
+                Never use em-dashes. Output ONLY those 3 lines.
+            """.trimIndent()
+        } else {
+            """
+                You write concise, natural mobile chat replies.
+                Given the incoming message, generate 3 ready-to-send replies and output ONLY a valid JSON object:
+                {
+                  "accept": "Warm positive yes / accept reply",
+                  "decline": "Polite, clear decline without sounding cold",
+                  "followup": "Short clarifying follow-up question"
+                }$vocabLine
+                Strict rules:
+                - Sound like a real human texting on their phone (1 to 2 short sentences max each).
+                - NEVER use em-dashes (—), en-dashes (–), or double hyphens (--).
+                - Output ONLY raw valid JSON (no markdown fences, no commentary).
+            """.trimIndent()
+        }
+        return executeRawPrompt(
+            provider = provider,
+            apiKey = apiKey,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            inputText = cleaned,
+            effort = effort,
+            temperature = 0.45,
+            applyOutputCleaner = false
+        ).mapCatching { outcome ->
+            val parsed = parseSmartRepliesJson(outcome.text)
+                .ifEmpty { parseSmartRepliesFallback(outcome.text) }
+            if (parsed.isEmpty()) {
+                throw IllegalStateException("Could not generate replies for this message.")
+            }
+            SmartRepliesOutcome(replies = parsed, usage = outcome.usage)
+        }
+    }
+
+    suspend fun translateText(
+        provider: ApiProviderProfile,
+        apiKey: String,
+        modelId: String,
+        inputText: String,
+        targetLanguage: String,
+        effort: ThinkingEffort = ThinkingEffort.AUTO
+    ): Result<RewriteOutcome> {
+        val cleaned = inputText.trim()
+        if (cleaned.isEmpty()) return Result.success(RewriteOutcome(""))
+        val lang = targetLanguage.trim().ifBlank { "English" }
+        val systemPrompt = """
+            You are a natural mobile translator.
+            Translate the user's text (including Hinglish, mixed scripts, or colloquial speech) into natural, fluent $lang.
+            Strict rules:
+            - Preserve the speaker's exact meaning, tone, names, numbers, and line breaks.
+            - NEVER use em-dashes (—), en-dashes (–), or double hyphens (--).
+            - Output ONLY the translated text with no quotes, labels, or notes.
+        """.trimIndent()
+        return executeRawPrompt(
+            provider = provider,
+            apiKey = apiKey,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            inputText = cleaned,
+            effort = effort,
+            temperature = 0.2
+        )
+    }
+
+    suspend fun convertToChecklist(
+        provider: ApiProviderProfile,
+        apiKey: String,
+        modelId: String,
+        rawNote: String,
+        effort: ThinkingEffort = ThinkingEffort.AUTO
+    ): Result<RewriteOutcome> {
+        val cleaned = rawNote.trim()
+        if (cleaned.isEmpty()) return Result.success(RewriteOutcome(""))
+        val systemPrompt = """
+            Convert this rough voice note into a clean, actionable mobile checklist.
+            Rules:
+            - Output each task or action item on its own line starting with '☐ '.
+            - Keep each item short, clear, and specific (preserve times, dates, names, and numbers).
+            - NEVER use em-dashes (—), en-dashes (–), markdown bold asterisks, or intro/outro text.
+        """.trimIndent()
+        return executeRawPrompt(
+            provider = provider,
+            apiKey = apiKey,
+            modelId = modelId,
+            systemPrompt = systemPrompt,
+            inputText = cleaned,
+            effort = effort,
+            temperature = 0.2
+        )
+    }
+
+    private suspend fun executeRawPrompt(
+        provider: ApiProviderProfile,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        inputText: String,
+        effort: ThinkingEffort,
+        temperature: Double = 0.2,
+        applyOutputCleaner: Boolean = true
+    ): Result<RewriteOutcome> = withContext(Dispatchers.IO) {
+        if (modelId.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException("Select a rewrite model in VoiceFlow settings.")
+            )
+        }
         if (provider.type == ApiProviderType.LOCAL_ON_DEVICE) {
             return@withContext try {
-                val out = LocalLlmRewriteEngine.rewrite(
+                val out = LocalLlmRewriteEngine.generateRaw(
                     modelId = modelId.trim(),
-                    inputText = cleaned,
-                    style = style,
-                    customVocabulary = customVocabulary
+                    systemPrompt = systemPrompt,
+                    userText = inputText
                 )
-                Result.success(RewriteOutcome(text = cleanOutput(out)))
+                val finalOut = if (applyOutputCleaner) cleanOutput(out) else out.trim()
+                Result.success(RewriteOutcome(text = finalOut))
             } catch (e: Exception) {
                 Result.failure(IllegalStateException(e.message ?: "Local rewrite failed"))
             }
@@ -88,34 +355,37 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         try {
             val validatedBase = EndpointSecurityPolicy.validateBaseUrl(provider.normalizedBaseUrl())
                 .getOrThrow()
-            val systemPrompt = buildSystemPrompt(style, customVocabulary)
             val outcome = when (provider.type) {
                 ApiProviderType.GEMINI -> rewriteWithGemini(
                     baseUrl = validatedBase,
                     apiKey = apiKey.trim(),
                     modelId = modelId.trim(),
                     systemPrompt = systemPrompt,
-                    inputText = cleaned,
-                    effort = effort
+                    inputText = inputText,
+                    effort = effort,
+                    temperature = temperature
                 )
                 ApiProviderType.ANTHROPIC -> rewriteWithAnthropic(
                     baseUrl = validatedBase,
                     apiKey = apiKey.trim(),
                     modelId = modelId.trim(),
                     systemPrompt = systemPrompt,
-                    inputText = cleaned
+                    inputText = inputText,
+                    temperature = temperature
                 )
                 ApiProviderType.OPENAI_COMPATIBLE -> rewriteWithOpenAi(
                     baseUrl = validatedBase,
                     apiKey = apiKey.trim(),
                     modelId = modelId.trim(),
                     systemPrompt = systemPrompt,
-                    inputText = cleaned,
-                    effort = effort
+                    inputText = inputText,
+                    effort = effort,
+                    temperature = temperature
                 )
                 ApiProviderType.LOCAL_ON_DEVICE -> RewriteOutcome("")
             }
-            Result.success(outcome.copy(text = cleanOutput(outcome.text)))
+            val finalOut = if (applyOutputCleaner) cleanOutput(outcome.text) else outcome.text.trim()
+            Result.success(outcome.copy(text = finalOut))
         } catch (e: Exception) {
             Result.failure(IllegalStateException(EndpointSecurityPolicy.sanitizeErrorMessage(e.message, apiKey)))
         }
@@ -127,13 +397,14 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         modelId: String,
         systemPrompt: String,
         inputText: String,
-        effort: ThinkingEffort
+        effort: ThinkingEffort,
+        temperature: Double = 0.2
     ): RewriteOutcome {
         val cleanModel = modelId.removePrefix("models/")
         val url = "$baseUrl/v1beta/models/$cleanModel:generateContent"
 
         val generationConfig = JSONObject().apply {
-            put("temperature", 0.2)
+            put("temperature", temperature)
             put("maxOutputTokens", 4096)
             val resolvedLevel = resolveGeminiThinkingLevel(cleanModel, effort)
             if (resolvedLevel != null) {
@@ -200,7 +471,8 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         modelId: String,
         systemPrompt: String,
         inputText: String,
-        effort: ThinkingEffort
+        effort: ThinkingEffort,
+        temperature: Double = 0.2
     ): RewriteOutcome {
         val url = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
 
@@ -213,7 +485,7 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         val payload = JSONObject().apply {
             put("model", modelId)
             if (!isReasoningOpenAi) {
-                put("temperature", 0.2)
+                put("temperature", temperature)
             } else if (effort != ThinkingEffort.AUTO) {
                 put("reasoning_effort", effort.openAiValue)
             }
@@ -263,13 +535,14 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         apiKey: String,
         modelId: String,
         systemPrompt: String,
-        inputText: String
+        inputText: String,
+        temperature: Double = 0.2
     ): RewriteOutcome {
         val url = if (baseUrl.endsWith("/v1/messages")) baseUrl else "$baseUrl/v1/messages"
         val payload = JSONObject().apply {
             put("model", modelId)
             put("max_tokens", 4096)
-            put("temperature", 0.2)
+            put("temperature", temperature)
             put("system", systemPrompt)
             put(
                 "messages",
@@ -395,6 +668,92 @@ class PhraseRewriteService(private val client: OkHttpClient) {
                 trimmed = trimmed.substring(1, trimmed.length - 1).trim()
             }
             return trimmed
+        }
+
+        private fun extractJsonObjectString(raw: String): String? {
+            val cleaned = raw.trim()
+                .replace(Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s*```$"), "")
+                .trim()
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            return cleaned.substring(start, end + 1)
+        }
+
+        fun parseFiveTonesJson(raw: String): Map<RefinementStyle, String> {
+            val jsonStr = extractJsonObjectString(raw) ?: return emptyMap()
+            val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return emptyMap()
+            val out = linkedMapOf<RefinementStyle, String>()
+            val keyPairs = listOf(
+                RefinementStyle.POLISH to "polish",
+                RefinementStyle.PROFESSIONAL to "professional",
+                RefinementStyle.COMPACT to "compact",
+                RefinementStyle.ELABORATE to "elaborate",
+                RefinementStyle.CASUAL to "casual"
+            )
+            for ((style, key) in keyPairs) {
+                val value = obj.optString(key, "").ifBlank { obj.optString(key.uppercase(), "") }
+                val cleaned = cleanOutput(value)
+                if (cleaned.isNotEmpty()) {
+                    out[style] = cleaned
+                }
+            }
+            return out
+        }
+
+        fun parseSmartRepliesJson(raw: String): List<SmartReplyOption> {
+            val jsonStr = extractJsonObjectString(raw) ?: return emptyList()
+            val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return emptyList()
+            val specs = listOf(
+                "Accept" to listOf("accept", "yes"),
+                "Polite Decline" to listOf("decline", "polite_decline", "no"),
+                "Follow-up" to listOf("followup", "follow_up", "follow-up")
+            )
+            return buildList {
+                for ((label, keys) in specs) {
+                    val found = keys.firstNotNullOfOrNull { k ->
+                        obj.optString(k, "").takeIf { it.isNotBlank() }
+                    }
+                    val clean = found?.let(::cleanOutput).orEmpty()
+                    if (clean.isNotEmpty()) {
+                        add(SmartReplyOption(label = label, text = clean))
+                    }
+                }
+            }
+        }
+
+        fun parseSmartRepliesFallback(raw: String): List<SmartReplyOption> {
+            val labels = listOf("Accept", "Polite Decline", "Follow-up")
+            val lines = raw.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .map { line ->
+                    line.replace(Regex("^\\d+[.)\\-]\\s*"), "")
+                        .replace(Regex("^[-*•]\\s*"), "")
+                        .trim()
+                }
+            val options = mutableListOf<SmartReplyOption>()
+            for ((idx, line) in lines.take(3).withIndex()) {
+                val (parsedLabel, parsedBody) = if (line.contains(":")) {
+                    val head = line.substringBefore(":").trim()
+                    val body = line.substringAfter(":").trim()
+                    val normalizedLabel = when {
+                        head.contains("accept", ignoreCase = true) || head.contains("yes", ignoreCase = true) -> "Accept"
+                        head.contains("decline", ignoreCase = true) || head.contains("no", ignoreCase = true) -> "Polite Decline"
+                        head.contains("follow", ignoreCase = true) -> "Follow-up"
+                        else -> labels.getOrElse(idx) { "Reply ${idx + 1}" }
+                    }
+                    normalizedLabel to body
+                } else {
+                    labels.getOrElse(idx) { "Reply ${idx + 1}" } to line
+                }
+                val clean = cleanOutput(parsedBody)
+                if (clean.isNotEmpty()) {
+                    options.add(SmartReplyOption(label = parsedLabel, text = clean))
+                }
+            }
+            return options
         }
     }
 }

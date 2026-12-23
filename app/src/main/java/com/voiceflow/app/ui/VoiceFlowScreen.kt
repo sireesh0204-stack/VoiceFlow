@@ -142,8 +142,10 @@ import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.accessibility.VoiceFlowAccessibilityService
 import com.voiceflow.app.data.ApiProviderProfile
 import com.voiceflow.app.data.ApiProviderType
+import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.DiscoveredModel
 import com.voiceflow.app.data.HistoryEntry
+import com.voiceflow.app.data.KeyboardHeightMode
 import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.LocalModelSpec
 import com.voiceflow.app.data.ModelPricingCatalog
@@ -198,6 +200,7 @@ fun VoiceFlowScreen(
     val historyEntries by app.history.entries.collectAsState()
     val usageRecords by app.usageStats.records.collectAsState()
     val localDownloadStates by app.localModels.states.collectAsState()
+    val savedSnippets by app.snippets.snippets.collectAsState()
     val scope = rememberCoroutineScope()
     val discoveryService = remember { ModelDiscoveryService(app.httpClient) }
 
@@ -240,6 +243,9 @@ fun VoiceFlowScreen(
         mutableStateOf(String.format(Locale.US, "%.2f", config.usdToInrRate).trimEnd('0').trimEnd('.'))
     }
     var showResetUsageDialog by remember { mutableStateOf(false) }
+    var newSnippetTitle by remember { mutableStateOf("") }
+    var newSnippetTrigger by remember { mutableStateOf("") }
+    var newSnippetBody by remember { mutableStateOf("") }
 
     LaunchedEffect(statusBanner) {
         val current = statusBanner ?: return@LaunchedEffect
@@ -1094,6 +1100,307 @@ fun VoiceFlowScreen(
                         }
 
                         VoiceFlowTab.SETTINGS -> {
+                            // Appearance & Keyboard Card (Themes, Height & Translate Language)
+                            SmokedGlassSurface(
+                                cornerRadius = VoiceFlowTokens.RadiusXl,
+                                contentPadding = 16.dp
+                            ) {
+                                Text(
+                                    text = "Appearance & Keyboard",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = VoiceFlowTokens.OnSurface
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Applies instantly across both the app and the VoiceFlow keyboard.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "Theme",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    AppThemeMode.entries.forEach { mode ->
+                                        val selected = config.appThemeMode == mode
+                                        val swatchBrush = when (mode) {
+                                            AppThemeMode.PITCH_BLACK -> Brush.linearGradient(
+                                                listOf(Color(0xFF000000), Color(0xFF141418))
+                                            )
+                                            AppThemeMode.GRAPHITE -> Brush.linearGradient(
+                                                listOf(Color(0xFF090B10), Color(0xFF1E2534))
+                                            )
+                                            AppThemeMode.TITANIUM_GLASS -> Brush.linearGradient(
+                                                listOf(Color(0xFF283244), Color(0xFF53637A))
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(VoiceFlowTokens.RadiusMd))
+                                                .background(
+                                                    if (selected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f)
+                                                    else LocalVoiceFlowPalette.current.glassSubFill
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (selected) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.72f)
+                                                    else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
+                                                    RoundedCornerShape(VoiceFlowTokens.RadiusMd)
+                                                )
+                                                .clickable { app.settings.setAppThemeMode(mode) }
+                                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(22.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(swatchBrush)
+                                                    .border(
+                                                        0.8.dp,
+                                                        Color.White.copy(alpha = if (mode == AppThemeMode.TITANIUM_GLASS) 0.35f else 0.14f),
+                                                        RoundedCornerShape(6.dp)
+                                                    )
+                                            )
+                                            Text(
+                                                text = if (mode == AppThemeMode.TITANIUM_GLASS) "Titanium" else mode.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) Color.White else VoiceFlowTokens.OnSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    text = "Keyboard Height",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    KeyboardHeightMode.entries.forEach { mode ->
+                                        val selected = config.keyboardHeightMode == mode
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
+                                                .background(
+                                                    if (selected) VoiceFlowTokens.GeminiBlueDeep
+                                                    else LocalVoiceFlowPalette.current.glassSubFill
+                                                )
+                                                .border(
+                                                    1.dp,
+                                                    if (selected) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.55f)
+                                                    else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
+                                                    RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+                                                )
+                                                .clickable { app.settings.setKeyboardHeightMode(mode) }
+                                                .padding(vertical = 8.dp, horizontal = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = mode.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) Color.White else VoiceFlowTokens.OnSurface
+                                            )
+                                            Text(
+                                                text = "${mode.centerHeightDp.toInt()}dp",
+                                                fontSize = 10.sp,
+                                                color = if (selected) Color.White.copy(alpha = 0.85f) else VoiceFlowTokens.SilverMuted
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    text = "Default Translate Language",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    listOf("English", "Hindi", "Telugu", "Tamil", "Spanish", "French").forEach { lang ->
+                                        FilterChip(
+                                            selected = config.translateTargetLanguage.equals(lang, ignoreCase = true),
+                                            onClick = { app.settings.setTranslateTargetLanguage(lang) },
+                                            colors = smokedChipColors(),
+                                            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                            label = { Text(lang, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Saved Snippets Vault Card (0ms Offline Templates)
+                            SmokedGlassSurface(
+                                cornerRadius = VoiceFlowTokens.RadiusXl,
+                                contentPadding = 16.dp,
+                                animateSize = true
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Saved Snippets (Offline · 0ms)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = VoiceFlowTokens.OnSurface
+                                    )
+                                    Text(
+                                        text = "${savedSnippets.size}",
+                                        style = VoiceFlowTokens.MonoXs,
+                                        color = VoiceFlowTokens.SilverMuted
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Insert saved templates instantly from the Snippets keyboard pill, or say their trigger phrase while dictating.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                Spacer(Modifier.height(10.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = newSnippetTitle,
+                                        onValueChange = { newSnippetTitle = it },
+                                        placeholder = { Text("Title (e.g. Email)") },
+                                        textStyle = VoiceFlowTokens.MonoXs,
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                        colors = smokedInputColors(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+                                    )
+                                    OutlinedTextField(
+                                        value = newSnippetTrigger,
+                                        onValueChange = { newSnippetTrigger = it },
+                                        placeholder = { Text("Trigger (optional)") },
+                                        textStyle = VoiceFlowTokens.MonoXs,
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                        colors = smokedInputColors(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = newSnippetBody,
+                                    onValueChange = { newSnippetBody = it },
+                                    placeholder = { Text("Template text to insert...") },
+                                    textStyle = VoiceFlowTokens.MonoXs,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                    colors = smokedInputColors(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { contentDescription = VoiceFlowAccessibilityService.SUPPRESS_MARKER }
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        if (newSnippetBody.trim().isNotEmpty()) {
+                                            app.snippets.saveSnippet(
+                                                title = newSnippetTitle,
+                                                body = newSnippetBody,
+                                                trigger = newSnippetTrigger
+                                            )
+                                            newSnippetTitle = ""
+                                            newSnippetTrigger = ""
+                                            newSnippetBody = ""
+                                            statusBanner = "Snippet saved locally" to false
+                                        }
+                                    },
+                                    enabled = newSnippetBody.trim().isNotEmpty(),
+                                    shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Save Snippet", style = MaterialTheme.typography.labelSmall)
+                                }
+
+                                if (savedSnippets.isNotEmpty()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    savedSnippets.forEach { snippet ->
+                                        SmokedGlassSubBox(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 3.dp),
+                                            cornerRadius = VoiceFlowTokens.RadiusSm
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = if (snippet.trigger.isNotBlank()) {
+                                                            "${snippet.title} · \"${snippet.trigger}\""
+                                                        } else {
+                                                            snippet.title
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = VoiceFlowTokens.PrimaryLightBlue,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = snippet.body,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = VoiceFlowTokens.OnSurface,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { app.snippets.delete(snippet.id) },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Delete snippet",
+                                                        tint = VoiceFlowTokens.SilverMuted,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // Permissions Checklist Card (matching Stitch Settings.html)
                             val totalPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 4 else 3
                             val grantedPerms = listOfNotNull(
@@ -1457,7 +1764,7 @@ fun VoiceFlowScreen(
     if (showResetUsageDialog) {
         AlertDialog(
             onDismissRequest = { showResetUsageDialog = false },
-            containerColor = VoiceFlowTokens.SurfaceCardHighest,
+            containerColor = LocalVoiceFlowPalette.current.dialogBackground,
             title = { Text("Reset Usage Stats?", color = VoiceFlowTokens.OnSurface) },
             text = {
                 Text(
@@ -1588,8 +1895,8 @@ private fun LiquidGlassDockBar(
                 spotColor = Color.Black
             )
             .clip(VoiceFlowTokens.PillShape)
-            .background(VoiceFlowTokens.LiquidDockFillBrush)
-            .border(1.dp, VoiceFlowTokens.LiquidDockRimBrush, VoiceFlowTokens.PillShape)
+            .background(LocalVoiceFlowPalette.current.dockFillBrush)
+            .border(1.dp, LocalVoiceFlowPalette.current.dockRimBrush, VoiceFlowTokens.PillShape)
             .padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2303,8 +2610,8 @@ private fun ModelDropdownPicker(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(VoiceFlowTokens.RadiusXl))
-                        .background(Color(0xF7111520))
-                        .border(1.dp, VoiceFlowTokens.SmokedGlassRimBrush, RoundedCornerShape(VoiceFlowTokens.RadiusXl))
+                        .background(LocalVoiceFlowPalette.current.dialogBackground)
+                        .border(1.dp, LocalVoiceFlowPalette.current.glassRimBrush, RoundedCornerShape(VoiceFlowTokens.RadiusXl))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {

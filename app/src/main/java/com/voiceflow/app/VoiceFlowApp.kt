@@ -31,6 +31,12 @@ class VoiceFlowApp : Application() {
     lateinit var clipboardVault: ClipboardVaultStore
         private set
 
+    lateinit var snippets: com.voiceflow.app.data.SnippetsStore
+        private set
+
+    lateinit var scratchpad: com.voiceflow.app.data.ScratchpadStore
+        private set
+
     lateinit var httpClient: OkHttpClient
         private set
 
@@ -43,6 +49,8 @@ class VoiceFlowApp : Application() {
         usageStats = UsageStatsStore(this, keyStore)
         localModels = LocalModelManager(this)
         clipboardVault = ClipboardVaultStore(this, keyStore)
+        snippets = com.voiceflow.app.data.SnippetsStore(this, keyStore)
+        scratchpad = com.voiceflow.app.data.ScratchpadStore(this, keyStore)
         httpClient = OkHttpClient.Builder()
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
             .followRedirects(false)

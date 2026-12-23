@@ -24,7 +24,10 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 100% offline on-device Speech-to-Text engine powered by `sherpa-onnx`.
@@ -43,6 +46,7 @@ class LocalSttEngine(
     private val lock = Any()
     private val pcmBuffer = ByteArrayOutputStream(160_000)
     private val cancelled = AtomicBoolean(false)
+    private val sessionReleased = AtomicBoolean(false)
     private var listener: TranscriptionEngineListener? = null
     private var onlineStream: OnlineStream? = null
     private var lastLiveText: String = ""
@@ -60,6 +64,7 @@ class LocalSttEngine(
             return
         }
 
+        beginSession()
         decodeExecutor.execute {
             if (cancelled.get()) return@execute
             try {
@@ -116,47 +121,51 @@ class LocalSttEngine(
     }
 
     override suspend fun finishAndAwaitFinal(timeoutMs: Long): String = withContext(Dispatchers.IO) {
-        if (cancelled.get()) return@withContext ""
-        val modelSpec = spec ?: return@withContext ""
-        val manager = VoiceFlowApp.instance.localModels
-        val modelDir = manager.getModelDir(modelSpec.id)
-
-        if (modelSpec.arch == LocalModelArch.ONLINE_TRANSDUCER) {
-            val rec = cachedOnlineRecognizer ?: getOrLoadOnlineRecognizer(modelSpec, modelDir)
-            val stream = synchronized(lock) { onlineStream } ?: return@withContext lastLiveText
-            // Pad 0.4s silence tail so transducer flushes final word cleanly
-            stream.acceptWaveform(FloatArray(6400), 16000)
-            stream.inputFinished()
-            while (rec.isReady(stream)) {
-                rec.decode(stream)
-            }
-            val finalText = rec.getResult(stream).text.trim().ifBlank { lastLiveText }
-            synchronized(lock) {
-                onlineStream?.release()
-                onlineStream = null
-            }
-            if (finalText.isNotBlank()) {
-                listener?.onFinalTranscriptUpdated(finalText)
-            }
-            return@withContext finalText
-        }
-
-        val rawPcm = synchronized(lock) { pcmBuffer.toByteArray() }
-        if (rawPcm.size < 1600) return@withContext ""
-
-        val rec = getOrLoadOfflineRecognizer(modelSpec, modelDir)
-        val samples = pcm16LeToFloatArray(rawPcm, rawPcm.size)
-        val stream = rec.createStream()
         try {
-            stream.acceptWaveform(samples, 16000)
-            rec.decode(stream)
-            val result = rec.getResult(stream).text.trim()
-            if (result.isNotBlank()) {
-                listener?.onFinalTranscriptUpdated(result)
+            if (cancelled.get()) return@withContext ""
+            val modelSpec = spec ?: return@withContext ""
+            val manager = VoiceFlowApp.instance.localModels
+            val modelDir = manager.getModelDir(modelSpec.id)
+
+            if (modelSpec.arch == LocalModelArch.ONLINE_TRANSDUCER) {
+                val rec = cachedOnlineRecognizer ?: getOrLoadOnlineRecognizer(modelSpec, modelDir)
+                val stream = synchronized(lock) { onlineStream } ?: return@withContext lastLiveText
+                // Pad 0.4s silence tail so transducer flushes final word cleanly
+                stream.acceptWaveform(FloatArray(6400), 16000)
+                stream.inputFinished()
+                while (rec.isReady(stream)) {
+                    rec.decode(stream)
+                }
+                val finalText = rec.getResult(stream).text.trim().ifBlank { lastLiveText }
+                synchronized(lock) {
+                    onlineStream?.release()
+                    onlineStream = null
+                }
+                if (finalText.isNotBlank()) {
+                    listener?.onFinalTranscriptUpdated(finalText)
+                }
+                return@withContext finalText
             }
-            result
+
+            val rawPcm = synchronized(lock) { pcmBuffer.toByteArray() }
+            if (rawPcm.size < 1600) return@withContext ""
+
+            val rec = getOrLoadOfflineRecognizer(modelSpec, modelDir)
+            val samples = pcm16LeToFloatArray(rawPcm, rawPcm.size)
+            val stream = rec.createStream()
+            try {
+                stream.acceptWaveform(samples, 16000)
+                rec.decode(stream)
+                val result = rec.getResult(stream).text.trim()
+                if (result.isNotBlank()) {
+                    listener?.onFinalTranscriptUpdated(result)
+                }
+                result
+            } finally {
+                stream.release()
+            }
         } finally {
-            stream.release()
+            endSession()
         }
     }
 
@@ -167,19 +176,72 @@ class LocalSttEngine(
             onlineStream?.release()
             onlineStream = null
         }
+        endSession()
+    }
+
+    private fun beginSession() {
+        sessionReleased.set(false)
+        cancelScheduledUnload()
+        activeSessions.incrementAndGet()
+    }
+
+    private fun endSession() {
+        if (sessionReleased.compareAndSet(false, true)) {
+            val remaining = activeSessions.decrementAndGet().coerceAtLeast(0)
+            activeSessions.set(remaining)
+            if (remaining == 0) {
+                scheduleIdleUnload()
+            }
+        }
     }
 
     companion object {
         // Up to ~10 minutes of 16 kHz mono PCM for local offline decoding
         private const val MAX_LOCAL_RECORDING_BYTES = 19_200_000
+        private const val IDLE_UNLOAD_SECONDS = 60L
         private val cacheLock = Any()
+        private val activeSessions = AtomicInteger(0)
         private var cachedOnlineModelId: String? = null
         private var cachedOnlineRecognizer: OnlineRecognizer? = null
         private var cachedOfflineModelId: String? = null
         private var cachedOfflineRecognizer: OfflineRecognizer? = null
+        private var pendingUnload: ScheduledFuture<*>? = null
 
         private val decodeExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "VoiceFlow-LocalStt").apply { isDaemon = true }
+        }
+        private val idleExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "VoiceFlow-SttIdle").apply { isDaemon = true }
+        }
+
+        private fun cancelScheduledUnload() {
+            synchronized(cacheLock) {
+                pendingUnload?.cancel(false)
+                pendingUnload = null
+            }
+        }
+
+        private fun scheduleIdleUnload() {
+            synchronized(cacheLock) {
+                pendingUnload?.cancel(false)
+                pendingUnload = idleExecutor.schedule({
+                    releaseAll()
+                }, IDLE_UNLOAD_SECONDS, TimeUnit.SECONDS)
+            }
+        }
+
+        fun releaseAll() {
+            synchronized(cacheLock) {
+                if (activeSessions.get() > 0) return
+                pendingUnload?.cancel(false)
+                pendingUnload = null
+                runCatching { cachedOnlineRecognizer?.release() }
+                cachedOnlineRecognizer = null
+                cachedOnlineModelId = null
+                runCatching { cachedOfflineRecognizer?.release() }
+                cachedOfflineRecognizer = null
+                cachedOfflineModelId = null
+            }
         }
 
         private fun getOrLoadOnlineRecognizer(spec: LocalModelSpec, rootDir: File): OnlineRecognizer =

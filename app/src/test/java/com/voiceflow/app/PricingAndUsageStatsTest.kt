@@ -3,10 +3,16 @@ package com.voiceflow.app
 import com.voiceflow.app.accessibility.InputScopeSnapshot
 import com.voiceflow.app.accessibility.InputScopeTracker
 import com.voiceflow.app.data.ApiProviderProfile
+import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.ClipboardVaultReducer
+import com.voiceflow.app.data.KeyboardHeightMode
 import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.ModelPricingCatalog
+import com.voiceflow.app.data.OfflineMacroExpander
 import com.voiceflow.app.data.RefinementStyle
+import com.voiceflow.app.data.SavedSnippet
+import com.voiceflow.app.data.ScratchpadReducer
+import com.voiceflow.app.data.SnippetsReducer
 import com.voiceflow.app.data.ThinkingEffort
 import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.data.UsageCallRecord
@@ -267,5 +273,101 @@ class PricingAndUsageStatsTest {
         )
         assertNull(VoiceFlowActionActivity.extractSharedHttpsUrl("Just plain text with no link"))
         assertNull(VoiceFlowActionActivity.extractSharedHttpsUrl("http://insecure.example.com/a"))
+    }
+
+    @Test
+    fun snippetsAndScratchpadReducersManageItemsCleanly() {
+        var snippets = SnippetsReducer.upsert(
+            existing = emptyList(),
+            id = "s1",
+            title = "Work Email",
+            trigger = "my email",
+            body = "hello@example.com",
+            nowEpochMs = 100L
+        )
+        assertEquals(1, snippets.size)
+        assertEquals("Work Email", snippets.first().title)
+
+        snippets = SnippetsReducer.upsert(
+            existing = snippets,
+            id = "s1",
+            title = "Updated Email",
+            trigger = "work mail",
+            body = "team@example.com",
+            nowEpochMs = 200L
+        )
+        assertEquals(1, snippets.size)
+        assertEquals("team@example.com", snippets.first().body)
+        assertEquals(0, SnippetsReducer.delete(snippets, "s1").size)
+
+        var notes = ScratchpadReducer.add(emptyList(), "Buy milk", nowEpochMs = 100L, idFactory = { "n1" })
+        notes = ScratchpadReducer.updateText(notes, "n1", "☐ Buy milk", nowEpochMs = 200L)
+        assertEquals("☐ Buy milk", notes.first().text)
+        assertEquals(0, ScratchpadReducer.delete(notes, "n1").size)
+        assertTrue(ScratchpadReducer.clearAll().isEmpty())
+    }
+
+    @Test
+    fun offlineMacroExpanderHandlesTriggersAndProtectsNaturalSentences() {
+        val snippets = listOf(
+            SavedSnippet(id = "1", title = "Email", trigger = "my email", body = "sireesh@example.com", updatedEpochMs = 1L)
+        )
+        assertEquals("sireesh@example.com", OfflineMacroExpander.expand("My email.", snippets, "23 Dec 2026"))
+        assertEquals("\n", OfflineMacroExpander.expand("new line", snippets, "23 Dec 2026"))
+        assertEquals("\n\n", OfflineMacroExpander.expand("new paragraph", snippets, "23 Dec 2026"))
+        assertEquals("Meeting on 23 Dec 2026", OfflineMacroExpander.expand("Meeting on today's date", snippets, "23 Dec 2026"))
+        assertEquals("Hello.\nNext line", OfflineMacroExpander.expand("Hello. new line Next line", snippets, "23 Dec 2026"))
+        // Natural phrase must NOT be split
+        assertEquals("Please draw a new line on the chart", OfflineMacroExpander.expand("Please draw a new line on the chart", snippets, "23 Dec 2026"))
+    }
+
+    @Test
+    fun phraseRewriteParsesFiveTonesJsonAndSmartReplies() {
+        val fiveJson = """
+            ```json
+            {
+              "polish": "Hi — can we meet tomorrow?",
+              "professional": "Hello, would you be available to meet tomorrow?",
+              "compact": "Meet tomorrow?",
+              "elaborate": "Hi there, I wanted to check if you have time to meet tomorrow.",
+              "casual": "Hey, free to catch up tomorrow?"
+            }
+            ```
+        """.trimIndent()
+        val parsedTones = PhraseRewriteService.parseFiveTonesJson(fiveJson)
+        assertEquals(5, parsedTones.size)
+        assertFalse(parsedTones[RefinementStyle.POLISH].orEmpty().contains("—"))
+        assertEquals("Meet tomorrow?", parsedTones[RefinementStyle.COMPACT])
+
+        val replyJson = """{"accept":"Sounds great!","decline":"Sorry, can't make it.","followup":"What time works?"}"""
+        val jsonReplies = PhraseRewriteService.parseSmartRepliesJson(replyJson)
+        assertEquals(3, jsonReplies.size)
+        assertEquals("Accept", jsonReplies[0].label)
+
+        val fallbackRaw = """
+            1. Accept: Yes, I'll be there.
+            2. Decline: Thanks, I have to pass today.
+            3. Follow-up: Should we move this to Friday?
+        """.trimIndent()
+        val fallbackReplies = PhraseRewriteService.parseSmartRepliesFallback(fallbackRaw)
+        assertEquals(3, fallbackReplies.size)
+        assertEquals("Polite Decline", fallbackReplies[1].label)
+    }
+
+    @Test
+    fun themesAndKeyboardHeightOrderingAreValid() {
+        assertEquals(3, AppThemeMode.entries.size)
+        assertTrue(KeyboardHeightMode.COMPACT.centerHeightDp < KeyboardHeightMode.STANDARD.centerHeightDp)
+        assertTrue(KeyboardHeightMode.STANDARD.centerHeightDp < KeyboardHeightMode.TALL.centerHeightDp)
+        assertEquals(
+            listOf(
+                RefinementStyle.POLISH,
+                RefinementStyle.PROFESSIONAL,
+                RefinementStyle.COMPACT,
+                RefinementStyle.ELABORATE,
+                RefinementStyle.CASUAL
+            ),
+            RefinementStyle.TONE_STACK_STYLES
+        )
     }
 }

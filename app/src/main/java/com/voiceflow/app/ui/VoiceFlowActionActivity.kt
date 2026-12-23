@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.ApiProviderType
+import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.UsageCallType
 import com.voiceflow.app.provider.ArticleTextExtractor
@@ -109,7 +111,8 @@ class VoiceFlowActionActivity : ComponentActivity() {
         }
 
         setContent {
-            VoiceFlowTheme {
+            val appConfig by VoiceFlowApp.instance.settings.config.collectAsState()
+            VoiceFlowTheme(themeMode = appConfig.appThemeMode) {
                 ActionSheetScreen(
                     rawInputText = rawText,
                     subject = subject,
@@ -170,6 +173,7 @@ private fun ActionSheetScreen(
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val palette = LocalVoiceFlowPalette.current
     var activeStyle by remember { mutableStateOf(RefinementStyle.SUMMARIZE) }
     var sourceLabel by remember { mutableStateOf(initialSourceLabel) }
     var isLoading by remember { mutableStateOf(true) }
@@ -276,9 +280,17 @@ private fun ActionSheetScreen(
                 .shadow(24.dp, RoundedCornerShape(22.dp))
                 .clip(RoundedCornerShape(22.dp))
                 .background(
-                    Brush.linearGradient(
-                        colors = listOf(Color(0xF50A0D16), Color(0xF5111728), Color(0xF5080B14))
-                    )
+                    when (palette.mode) {
+                        AppThemeMode.PITCH_BLACK -> Brush.linearGradient(
+                            colors = listOf(Color(0xF8060608), Color(0xF80B0B0F), Color(0xF8040406))
+                        )
+                        AppThemeMode.TITANIUM_GLASS -> Brush.linearGradient(
+                            colors = listOf(Color(0xEE232B3A), Color(0xEE1A212E), Color(0xEE151B26))
+                        )
+                        AppThemeMode.GRAPHITE -> Brush.linearGradient(
+                            colors = listOf(Color(0xF50A0D16), Color(0xF5111728), Color(0xF5080B14))
+                        )
+                    }
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -312,24 +324,24 @@ private fun ActionSheetScreen(
                 }
             }
 
-            // 5 Outline-Free Dark-Glare Action Pills
+            // 5 Muted Outline-Free Action Pills
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionGlareChip("Summarize", listOf(Color(0xFF170F04), Color(0xFFD97706), Color(0xFFFBBC05)), activeStyle == RefinementStyle.SUMMARIZE) {
+                ActionGlareChip("Summarize", listOf(Color(0xFF201A11), Color(0xFF433620), Color(0xFF564628)), activeStyle == RefinementStyle.SUMMARIZE) {
                     runStyle(RefinementStyle.SUMMARIZE)
                 }
-                ActionGlareChip("Polish", listOf(Color(0xFF080D1A), Color(0xFF1D4ED8), Color(0xFF4285F4)), activeStyle == RefinementStyle.POLISH) {
+                ActionGlareChip("Polish", listOf(Color(0xFF151D2B), Color(0xFF253650), Color(0xFF304666)), activeStyle == RefinementStyle.POLISH) {
                     runStyle(RefinementStyle.POLISH)
                 }
-                ActionGlareChip("Pro", listOf(Color(0xFF0B081B), Color(0xFF4F46E5), Color(0xFF8B5CF6)), activeStyle == RefinementStyle.PROFESSIONAL) {
+                ActionGlareChip("Pro", listOf(Color(0xFF1B1726), Color(0xFF342C49), Color(0xFF443A5E)), activeStyle == RefinementStyle.PROFESSIONAL) {
                     runStyle(RefinementStyle.PROFESSIONAL)
                 }
-                ActionGlareChip("Casual", listOf(Color(0xFF06130C), Color(0xFF15803D), Color(0xFF34A853)), activeStyle == RefinementStyle.CASUAL) {
+                ActionGlareChip("Casual", listOf(Color(0xFF131F19), Color(0xFF233C30), Color(0xFF2E4E3E)), activeStyle == RefinementStyle.CASUAL) {
                     runStyle(RefinementStyle.CASUAL)
                 }
-                ActionGlareChip("Pin Clip", listOf(Color(0xFF19080A), Color(0xFFDC2626), Color(0xFFEA4335)), false) {
+                ActionGlareChip("Pin Clip", listOf(Color(0xFF211517), Color(0xFF45292E), Color(0xFF58343B)), false) {
                     onCopy(rawInputText, true, "Selection")
                     onDismiss()
                 }
@@ -428,16 +440,16 @@ private fun ActionSheetScreen(
                             .padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ActionGlareChip("Copy", listOf(Color(0xFF080D1A), Color(0xFF1D4ED8), Color(0xFF4285F4)), true) {
+                        ActionGlareChip("Copy", listOf(Color(0xFF151D2B), Color(0xFF253650), Color(0xFF304666)), true) {
                             onCopy(resultText, false, if (activeStyle == RefinementStyle.SUMMARIZE) "Summary" else activeStyle.label)
                             onDismiss()
                         }
-                        ActionGlareChip("Pin Clip", listOf(Color(0xFF170F04), Color(0xFFD97706), Color(0xFFFBBC05)), true) {
+                        ActionGlareChip("Pin Clip", listOf(Color(0xFF201A11), Color(0xFF433620), Color(0xFF564628)), true) {
                             onCopy(resultText, true, if (activeStyle == RefinementStyle.SUMMARIZE) "Summary" else activeStyle.label)
                             onDismiss()
                         }
                         if (canReplaceInPlace) {
-                            ActionGlareChip("Replace", listOf(Color(0xFF06130C), Color(0xFF15803D), Color(0xFF34A853)), true) {
+                            ActionGlareChip("Replace", listOf(Color(0xFF131F19), Color(0xFF233C30), Color(0xFF2E4E3E)), true) {
                                 onReplace(resultText)
                             }
                         }

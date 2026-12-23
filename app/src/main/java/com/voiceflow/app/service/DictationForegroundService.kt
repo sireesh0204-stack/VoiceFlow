@@ -20,6 +20,7 @@ import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.audio.PcmAudioRecorder
 import com.voiceflow.app.data.ApiProviderType
+import com.voiceflow.app.data.OfflineMacroExpander
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.data.UsageCallType
@@ -298,15 +299,16 @@ class DictationForegroundService : Service() {
                 audioSeconds = capturedAudioSec,
                 usdToInrRate = cfg.usdToInrRate
             )
+            val expandedText = OfflineMacroExpander.expand(liveBestText, app.snippets.snippets.value)
             app.history.record(
-                text = liveBestText,
+                text = expandedText,
                 style = style,
                 wasRewrite = false,
                 originalText = null
             )
             DictationBus.emitBoxCommand(
                 LiveBoxCommand.CommitFinalText(
-                    text = liveBestText,
+                    text = expandedText,
                     replaceWholeField = false,
                     wasRewrite = false,
                     originalBeforeRewrite = null
@@ -404,8 +406,9 @@ class DictationForegroundService : Service() {
 
                 val didRewrite = style != RefinementStyle.NONE ||
                     (needsRewrite && finalOutput != rawTranscript)
+                val expandedFinal = OfflineMacroExpander.expand(finalOutput, app.snippets.snippets.value)
                 app.history.record(
-                    text = finalOutput,
+                    text = expandedFinal,
                     style = style,
                     wasRewrite = didRewrite,
                     originalText = if (didRewrite) rawTranscript else null
@@ -413,7 +416,7 @@ class DictationForegroundService : Service() {
 
                 DictationBus.emitBoxCommand(
                     LiveBoxCommand.CommitFinalText(
-                        text = finalOutput,
+                        text = expandedFinal,
                         replaceWholeField = false,
                         wasRewrite = didRewrite,
                         originalBeforeRewrite = if (didRewrite) rawTranscript else null

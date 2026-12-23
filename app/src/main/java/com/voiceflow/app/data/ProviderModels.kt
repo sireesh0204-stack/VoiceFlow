@@ -40,6 +40,25 @@ enum class ThinkingEffort(
     HIGH("High", "HIGH", "high")
 }
 
+enum class AppThemeMode(
+    val label: String,
+    val subtitle: String
+) {
+    PITCH_BLACK("Pitch Black", "True AMOLED black"),
+    GRAPHITE("Graphite", "Smoked obsidian dark"),
+    TITANIUM_GLASS("Titanium Glass", "Liquid brushed silver-slate")
+}
+
+enum class KeyboardHeightMode(
+    val label: String,
+    val centerHeightDp: Float,
+    val summary: String
+) {
+    COMPACT("Compact", 150f, "Slim"),
+    STANDARD("Standard", 205f, "Roomy · Default"),
+    TALL("Tall", 255f, "Extra tall")
+}
+
 /**
  * The 5 radial orbiting refinement styles triggered by long-holding the floating mic button,
  * plus NONE for default dictation with standard phrase correction.
@@ -115,6 +134,14 @@ enum class RefinementStyle(
             CASUAL,
             SUMMARIZE,
             CLIPBOARD
+        )
+
+        val TONE_STACK_STYLES: List<RefinementStyle> = listOf(
+            POLISH,
+            PROFESSIONAL,
+            COMPACT,
+            ELABORATE,
+            CASUAL
         )
     }
 }
