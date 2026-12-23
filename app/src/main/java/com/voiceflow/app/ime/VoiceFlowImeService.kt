@@ -99,6 +99,8 @@ class VoiceFlowImeService : InputMethodService() {
     )
 
     private var serviceScope: CoroutineScope? = null
+    private var rootFrame: FrameLayout? = null
+    private var auroraBackdropView: KeyboardAuroraBackdropView? = null
     private var rootContainer: LinearLayout? = null
     private var topBarRow: LinearLayout? = null
     private var statusTextView: TextView? = null
@@ -154,26 +156,26 @@ class VoiceFlowImeService : InputMethodService() {
     private fun themePalette(): ImeThemePalette = when (currentTheme) {
         AppThemeMode.PITCH_BLACK -> ImeThemePalette(
             rootColors = intArrayOf(Color.parseColor("#000000"), Color.parseColor("#000000")),
-            deckColor = Color.parseColor("#0B0B0F"),
-            deckStrokeColor = Color.argb(28, 255, 255, 255),
-            cardColor = Color.parseColor("#131319"),
-            cardHighlightColor = Color.argb(54, 180, 145, 70),
-            utilityBgColor = Color.parseColor("#101015"),
+            deckColor = Color.argb(196, 10, 10, 14),
+            deckStrokeColor = Color.argb(38, 255, 255, 255),
+            cardColor = Color.argb(205, 19, 19, 25),
+            cardHighlightColor = Color.argb(66, 180, 145, 70),
+            utilityBgColor = Color.argb(192, 16, 16, 22),
             primaryTextColor = Color.parseColor("#F1F5F9"),
             secondaryTextColor = Color.parseColor("#94A3B8"),
-            hintTextColor = Color.parseColor("#525866"),
+            hintTextColor = Color.parseColor("#64748B"),
             accentTextColor = Color.parseColor("#8AB4F8")
         )
         AppThemeMode.GRAPHITE -> ImeThemePalette(
             rootColors = intArrayOf(Color.parseColor("#090C14"), Color.parseColor("#090C14")),
-            deckColor = Color.parseColor("#101522"),
-            deckStrokeColor = Color.argb(30, 226, 232, 240),
-            cardColor = Color.parseColor("#182032"),
-            cardHighlightColor = Color.argb(58, 180, 145, 70),
-            utilityBgColor = Color.parseColor("#141926"),
+            deckColor = Color.argb(192, 14, 19, 31),
+            deckStrokeColor = Color.argb(42, 226, 232, 240),
+            cardColor = Color.argb(200, 22, 30, 48),
+            cardHighlightColor = Color.argb(68, 180, 145, 70),
+            utilityBgColor = Color.argb(188, 18, 24, 38),
             primaryTextColor = Color.parseColor("#F1F5F9"),
-            secondaryTextColor = Color.parseColor("#94A3B8"),
-            hintTextColor = Color.parseColor("#64748B"),
+            secondaryTextColor = Color.parseColor("#A3B1C6"),
+            hintTextColor = Color.parseColor("#73849C"),
             accentTextColor = Color.parseColor("#93B4E8")
         )
         AppThemeMode.TITANIUM_GLASS -> ImeThemePalette(
@@ -182,14 +184,14 @@ class VoiceFlowImeService : InputMethodService() {
                 Color.parseColor("#141A24"),
                 Color.parseColor("#1D2533")
             ),
-            deckColor = Color.argb(205, 34, 42, 56),
-            deckStrokeColor = Color.argb(85, 226, 234, 246),
-            cardColor = Color.argb(190, 44, 54, 72),
-            cardHighlightColor = Color.argb(72, 188, 154, 82),
-            utilityBgColor = Color.argb(215, 37, 46, 61),
+            deckColor = Color.argb(184, 30, 38, 52),
+            deckStrokeColor = Color.argb(90, 226, 234, 246),
+            cardColor = Color.argb(190, 42, 52, 70),
+            cardHighlightColor = Color.argb(76, 188, 154, 82),
+            utilityBgColor = Color.argb(192, 34, 43, 58),
             primaryTextColor = Color.parseColor("#F5F8FC"),
             secondaryTextColor = Color.parseColor("#CBD5E1"),
-            hintTextColor = Color.parseColor("#8A99AE"),
+            hintTextColor = Color.parseColor("#94A3B8"),
             accentTextColor = Color.parseColor("#BFD3F2")
         )
     }
@@ -223,6 +225,10 @@ class VoiceFlowImeService : InputMethodService() {
         scope.launch {
             DictationBus.state.collect { state ->
                 orbView?.updateDictationState(state)
+                val active = state is DictationState.Connecting ||
+                    state is DictationState.Listening ||
+                    state is DictationState.Processing
+                auroraBackdropView?.setActive(active)
                 updateStatusBanner(state)
                 if (state is DictationState.Listening) {
                     val preview = state.displayPreview.trim()
@@ -280,6 +286,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        auroraBackdropView?.setRunning(false)
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.cancel(this)
         }
@@ -297,12 +304,36 @@ class VoiceFlowImeService : InputMethodService() {
 
         val basePadH = dp(14f)
         val basePadTop = dp(12f)
-        val minBottomPad = dp(16f)
+        val minBottomPad = dp(34f)
+
+        val outerFrame = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        rootFrame = outerFrame
+
+        val backdrop = KeyboardAuroraBackdropView(this).apply {
+            setThemeMode(currentTheme)
+            setRunning(true)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        auroraBackdropView = backdrop
+        outerFrame.addView(backdrop)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
             setPadding(basePadH, basePadTop, basePadH, minBottomPad)
-            layoutParams = ViewGroup.LayoutParams(
+            layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -313,11 +344,12 @@ class VoiceFlowImeService : InputMethodService() {
                     @Suppress("DEPRECATION")
                     insets.systemWindowInsetBottom
                 }
-                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, navBottom + dp(8f)))
+                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, navBottom + dp(26f)))
                 insets
             }
         }
         rootContainer = root
+        outerFrame.addView(root)
         applyRootTheme()
 
         // 1. TOP BAR: Horizontally scrollable 8 muted, slightly dull, outline-free, roomy pills
@@ -353,6 +385,8 @@ class VoiceFlowImeService : InputMethodService() {
         val bottomDock = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -384,9 +418,10 @@ class VoiceFlowImeService : InputMethodService() {
         val orb = RadialOrbitView(this).apply {
             setMode(RadialOrbitView.DisplayMode.COMPACT_ORB)
             updateDictationState(DictationBus.state.value)
+            clipToOutline = false
             layoutParams = LinearLayout.LayoutParams(
-                this@VoiceFlowImeService.dp(104f),
-                this@VoiceFlowImeService.dp(56f)
+                this@VoiceFlowImeService.dp(108f),
+                this@VoiceFlowImeService.dp(62f)
             )
             setOnClickListener {
                 if (isPasswordField()) {
@@ -456,17 +491,20 @@ class VoiceFlowImeService : InputMethodService() {
         bottomDock.addView(enterBtn)
         root.addView(bottomDock)
 
+        outerFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val targetOrb = orbView ?: return@addOnLayoutChangeListener
+            val cx = root.left + bottomDock.left + targetOrb.left + targetOrb.width / 2f
+            val cy = root.top + bottomDock.top + targetOrb.top + targetOrb.height / 2f
+            auroraBackdropView?.setOriginPx(cx, cy)
+        }
+
         renderDeck()
-        return root
+        return outerFrame
     }
 
     private fun applyRootTheme() {
-        val root = rootContainer ?: return
-        val palette = themePalette()
-        root.background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            palette.rootColors
-        )
+        auroraBackdropView?.setThemeMode(currentTheme)
+        rootContainer?.setBackgroundColor(Color.TRANSPARENT)
     }
 
     private fun applyUtilityTheme() {
@@ -608,6 +646,7 @@ class VoiceFlowImeService : InputMethodService() {
         lastUndoText = null
         undoButtonView?.visibility = View.GONE
         applyRootTheme()
+        auroraBackdropView?.setRunning(true)
         rebuildTopBar()
         applyUtilityTheme()
         updateStatusBanner(DictationBus.state.value)
@@ -615,6 +654,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        auroraBackdropView?.setRunning(false)
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.stopAndInsert(this)
         }
@@ -629,9 +669,7 @@ class VoiceFlowImeService : InputMethodService() {
             background = GradientDrawable().apply {
                 cornerRadius = dp(18f).toFloat()
                 setColor(palette.deckColor)
-                if (currentTheme == AppThemeMode.TITANIUM_GLASS) {
-                    setStroke(dp(1f), palette.deckStrokeColor)
-                }
+                setStroke(dp(1f), palette.deckStrokeColor)
             }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

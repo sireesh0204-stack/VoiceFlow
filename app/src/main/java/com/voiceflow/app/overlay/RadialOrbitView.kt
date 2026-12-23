@@ -36,13 +36,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Calm, zero-allocation 120Hz 3D Gemini Blue floating pill & 5-button Google-color radial orbit:
- * - IDLE: Completely still (zero idle GPU loop!). After 10s of idle inactivity, smoothly fades
- *   to a sleek translucent ghost (alpha = 0.34) until touched or activated.
- * - ACTIVE (Connecting / Listening / Processing): Soothing meditative 8-second breath cycle
- *   (4.0s gentle inhale -> 4.0s gentle exhale) smoothly swelling the 3D pill & soft Gemini Blue
- *   glow halo, plus a subtle silky glow brightness lift when speech is detected (zero fast ripples,
- *   zero emblem wobble).
+ * Calm, zero-allocation 120Hz 3D Gemini Blue pill & 5-button Google-color radial orbit:
+ * - Always full opacity (no idle translucency fade).
+ * - Fluid curved Google-color aurora runs continuously inside the pill even when idle.
+ * - ACTIVE (Connecting / Listening / Processing): Rhythmic "breathing lungs" scale animation
+ *   (smoothly swells big to 1.20x and contracts small to 0.88x) with NO outer halo rings.
  * - ORBIT_MENU: 5 icon-only animated Google-color jewel buttons spanning a 180° edge-to-edge arc.
  */
 class RadialOrbitView(context: Context) : View(context) {
@@ -104,9 +102,8 @@ class RadialOrbitView(context: Context) : View(context) {
     // Real-time 120Hz springs
     private val orbScaleSpring = SpringValue.snappy(1f)
     private val listenIntensitySpring = SpringValue(initial = 0f, stiffness = 260f, dampingRatio = 0.92f)
-    // Slow, silky voice glow envelope so speech gently brightens the aura without jitter
+    // Slow, silky voice glow envelope so speech gently boosts lung swell without jitter
     private val voiceGlowSpring = SpringValue(initial = 0f, stiffness = 65f, dampingRatio = 0.94f)
-    private val idleOpacitySpring = SpringValue(initial = 1f, stiffness = 130f, dampingRatio = 0.94f)
     private val holdChargeSpring = SpringValue.silky(0f)
     private val tooltipSpring = SpringValue.snappy(0f)
 
@@ -134,16 +131,7 @@ class RadialOrbitView(context: Context) : View(context) {
     private val shadowAlphasNormal = intArrayOf(14, 22, 34, 46)
     private val shadowAlphasElevated = intArrayOf(14, 22, 34, 54)
 
-    // 10-second idle translucency timer
-    private val idleDimRunnable = Runnable {
-        if (displayMode == DisplayMode.COMPACT_ORB &&
-            dictationState is DictationState.Idle &&
-            !isHoldingForOrbit
-        ) {
-            idleOpacitySpring.target = IDLE_TRANSLUCENT_ALPHA
-            ensureFrameLoopRunning()
-        }
-    }
+    // Idle translucency disabled — keyboard mic pill always stays at crisp full opacity (alpha = 1f).
 
     // Reusable geometry & matrices (zero per-frame allocations at 120fps)
     private val bodyMatrix = Matrix()
@@ -374,14 +362,8 @@ class RadialOrbitView(context: Context) : View(context) {
             val nowMs = SystemClock.uptimeMillis()
             stepPhysics(nowMs, dt)
 
-            // Only touch View.alpha when opacity is actually animating (avoids extra hardware layer pass at 1.0)
-            val nextAlpha = if (idleOpacitySpring.isSettled && idleOpacitySpring.target >= 0.999f) {
-                1f
-            } else {
-                idleOpacitySpring.value.coerceIn(IDLE_TRANSLUCENT_ALPHA, 1f)
-            }
-            if (abs(alpha - nextAlpha) > 0.002f) {
-                alpha = nextAlpha
+            if (alpha != 1f) {
+                alpha = 1f
             }
             invalidate()
 
@@ -413,29 +395,11 @@ class RadialOrbitView(context: Context) : View(context) {
     }
 
     /**
-     * Immediately wakes the pill to full opacity on any touch/drag/activation and
-     * re-arms the 10-second idle fade timer when idle.
+     * Kept for callers; idle translucency is disabled so alpha always stays at 1f.
      */
     fun notifyInteraction(rearmIdleDim: Boolean = false) {
-        removeCallbacks(idleDimRunnable)
-        if (idleOpacitySpring.target < 0.99f || idleOpacitySpring.value < 0.99f) {
-            idleOpacitySpring.target = 1f
-            ensureFrameLoopRunning()
-        }
-        if (rearmIdleDim) {
-            scheduleIdleDimIfIdle()
-        }
-    }
-
-    private fun scheduleIdleDimIfIdle() {
-        removeCallbacks(idleDimRunnable)
-        if (isAttachedToWindow &&
-            displayMode == DisplayMode.COMPACT_ORB &&
-            dictationState is DictationState.Idle &&
-            !isHoldingForOrbit
-        ) {
-            postDelayed(idleDimRunnable, IDLE_DIM_DELAY_MS)
-        }
+        if (alpha != 1f) alpha = 1f
+        ensureFrameLoopRunning()
     }
 
     fun setPressedFeedback(pressed: Boolean, longHoldMs: Long = 300L, showChargeRing: Boolean = true) {
@@ -481,7 +445,6 @@ class RadialOrbitView(context: Context) : View(context) {
                 orbScaleSpring.impulse(2.5f)
                 satBloomSprings.forEach { it.snapTo(0f) }
                 hoveredStyle = null
-                scheduleIdleDimIfIdle()
             }
             DisplayMode.ORBIT_MENU -> {
                 notifyInteraction(rearmIdleDim = false)
@@ -538,7 +501,6 @@ class RadialOrbitView(context: Context) : View(context) {
             }
             DictationState.Idle -> {
                 voiceGlowSpring.snapTo(0f)
-                scheduleIdleDimIfIdle()
             }
         }
         ensureFrameLoopRunning()
@@ -547,14 +509,11 @@ class RadialOrbitView(context: Context) : View(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         lastFrameNanos = 0L
-        idleOpacitySpring.snapTo(1f)
         alpha = 1f
-        scheduleIdleDimIfIdle()
         ensureFrameLoopRunning()
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(idleDimRunnable)
         frameLoopActive = false
         lastFrameNanos = 0L
         Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -583,7 +542,6 @@ class RadialOrbitView(context: Context) : View(context) {
         return !orbScaleSpring.isSettled ||
             !listenIntensitySpring.isSettled ||
             !voiceGlowSpring.isSettled ||
-            !idleOpacitySpring.isSettled ||
             !holdChargeSpring.isSettled
     }
 
@@ -599,7 +557,6 @@ class RadialOrbitView(context: Context) : View(context) {
         orbScaleSpring.step(dt)
         listenIntensitySpring.step(dt)
         voiceGlowSpring.step(dt)
-        idleOpacitySpring.step(dt)
 
         // Independent clock: background gradient NEVER stops when mic stops.
         gradientPhaseSec = advanceGradientPhase(
@@ -818,52 +775,19 @@ class RadialOrbitView(context: Context) : View(context) {
         val charge = holdChargeSpring.value.coerceIn(0f, 1f)
         val state = dictationState
 
-        // Pure soothing 8-second sinusoidal breath (4.0s gentle inhale -> 4.0s gentle exhale).
-        // Completely STILL when idle (activeAmt == 0f)!
-        val breathWave = computeBreathFactor(breathElapsedSec)
-        val breathScale = 1f + (0.082f * breathWave * activeAmt)
-        val scale = orbScaleSpring.value * (if (isOrbitOpen) 1f else breathScale)
+        // Breathing lungs scale animation (big <-> small) when active; completely steady 1.0f when idle.
+        val lungScale = computeLungScale(breathElapsedSec, activeAmt) + (0.03f * voice * activeAmt)
+        val scale = orbScaleSpring.value * (if (isOrbitOpen) 1f else lungScale)
         val halfW = pillHalfWidthPx * scale
         val halfH = pillHalfHeightPx * scale
         val cornerR = halfH
 
         val auraShader = cachedAuraSweepShader!!
 
-        // 1. Fine multi-layered 3D pill elevation shadow
+        // 1. Fine multi-layered 3D pill elevation shadow (no outer glow halo rings)
         drawFinePillShadow(canvas, cx, cy, halfW, halfH, elevated = isOrbitOpen || activeAmt > 0.2f)
 
-        // 2. Soft breathing Gemini Blue glow halo (ONLY appears when active — zero ripple rings!)
-        if (activeAmt > 0.02f) {
-            auraMatrix.setRotate((breathElapsedSec * 16f) % 360f, cx, cy)
-            auraShader.setLocalMatrix(auraMatrix)
-            glowPaint.shader = auraShader
-
-            // Swells gracefully on the 4s inhale, eases in on the 4s exhale + subtle voice brightness lift
-            val outerExpand = dp(4.5f) + dp(8.5f) * breathWave + dp(2.2f) * voice
-            reusableRect.set(
-                cx - halfW - outerExpand,
-                cy - halfH - outerExpand,
-                cx + halfW + outerExpand,
-                cy + halfH + outerExpand
-            )
-            val glowAlpha = ((72f + 78f * breathWave + 55f * voice) * activeAmt).toInt().coerceIn(0, 215)
-            glowPaint.alpha = glowAlpha
-            canvas.drawRoundRect(reusableRect, halfH + outerExpand, halfH + outerExpand, glowPaint)
-
-            // Soft inner core bloom that gently brightens when speech is heard
-            val innerExpand = dp(2.0f) + dp(3.5f) * breathWave
-            reusableRect.set(
-                cx - halfW - innerExpand,
-                cy - halfH - innerExpand,
-                cx + halfW + innerExpand,
-                cy + halfH + innerExpand
-            )
-            glowPaint.alpha = ((55f + 65f * breathWave + 60f * voice) * activeAmt).toInt().coerceIn(0, 225)
-            canvas.drawRoundRect(reusableRect, halfH + innerExpand, halfH + innerExpand, glowPaint)
-            glowPaint.alpha = 255
-        }
-
-        // 3. 3D Pill Body with continuous fluid curved gradient (NEVER stops when idle/stopped!)
+        // 2. 3D Pill Body with continuous fluid curved gradient (NEVER stops when idle/stopped!)
         // Only show red tint on actual errors — never flash a green checkmark at the end!
         pillRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         if (state is DictationState.Feedback && state.isError) {
@@ -1177,9 +1101,12 @@ class RadialOrbitView(context: Context) : View(context) {
     }
 
     companion object {
-        const val BREATH_CYCLE_SEC = 8.0f // 4s smooth inhale + 4s smooth exhale
+        const val BREATH_CYCLE_SEC = 8.0f // 4s smooth inhale + 4s smooth exhale (legacy helper)
+        const val LUNG_BREATH_CYCLE_SEC = 3.2f
+        const val LUNG_MAX_SCALE = 1.20f
+        const val LUNG_MIN_SCALE = 0.88f
         const val IDLE_DIM_DELAY_MS = 10_000L
-        const val IDLE_TRANSLUCENT_ALPHA = 0.34f
+        const val IDLE_TRANSLUCENT_ALPHA = 1.0f // Idle translucency disabled
         const val EMBLEM_DRAW_SIZE_DP = 23f // 50% smaller center emblem
         const val IDLE_GRADIENT_FLOW_SPEED = 0.72f
         const val ACTIVE_GRADIENT_FLOW_SPEED = 1.25f
@@ -1265,6 +1192,23 @@ class RadialOrbitView(context: Context) : View(context) {
         fun computeBreathFactor(elapsedSeconds: Float): Float {
             return ((1.0 - cos(2.0 * PI * (elapsedSeconds / BREATH_CYCLE_SEC))) * 0.5).toFloat()
                 .coerceIn(0f, 1f)
+        }
+
+        /**
+         * Pure JVM-testable "breathing lungs" scale curve:
+         * Seamless 1.0x at t=0s -> big 1.20x at t=0.8s -> 1.0x at t=1.6s -> small 0.88x at t=2.4s -> 1.0x at t=3.2s.
+         * Smoothly blended by activeAmount so it stays steady at 1.0x when idle/stopped.
+         */
+        fun computeLungScale(elapsedSeconds: Float, activeAmount: Float): Float {
+            val clampedActive = activeAmount.coerceIn(0f, 1f)
+            if (clampedActive <= 0f) return 1.0f
+            val wave = sin(2.0 * PI * (elapsedSeconds / LUNG_BREATH_CYCLE_SEC)).toFloat()
+            val rawScale = if (wave >= 0f) {
+                1.0f + (LUNG_MAX_SCALE - 1.0f) * wave
+            } else {
+                1.0f + (1.0f - LUNG_MIN_SCALE) * wave
+            }
+            return 1.0f + (rawScale - 1.0f) * clampedActive
         }
 
         /**
