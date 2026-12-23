@@ -30,7 +30,18 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- One-tap Home Screen Quick Scratchpad capture -->
+        <activity
+            android:name=".ui.QuickScratchpadActivity"
+            android:exported="true"
+            android:label="@string/shortcut_scratchpad_long"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- Zero-Accessibility text-selection menu ("VoiceFlow") & Share Sheet ("Summarize with VoiceFlow") -->
         <activity

@@ -29,7 +29,14 @@ data class VoiceFlowConfig(
     val appThemeMode: AppThemeMode = AppThemeMode.GRAPHITE,
     val keyboardHeightMode: KeyboardHeightMode = KeyboardHeightMode.STANDARD,
     val translateTargetLanguage: String = "English",
-    val topBarPillOrder: List<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER
+    val topBarPillOrder: List<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER,
+    val localSyncFolderUri: String = "",
+    val localSyncFolderLabel: String = "",
+    val googleDriveConnected: Boolean = false,
+    val googleDriveAutoSync: Boolean = false,
+    val lastLocalSyncEpochMs: Long = 0L,
+    val lastDriveSyncEpochMs: Long = 0L,
+    val lastDriveBackupEpochMs: Long = 0L
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -130,6 +137,35 @@ class VoiceFlowSettings(private val appContext: Context) {
     fun setTopBarPillOrder(order: List<KeyboardPillId>) {
         val normalized = KeyboardPillId.normalizeOrder(order)
         update { it.copy(topBarPillOrder = normalized) }
+    }
+
+    fun setLocalSyncFolder(uri: String, label: String) {
+        update { it.copy(localSyncFolderUri = uri.trim(), localSyncFolderLabel = label.trim()) }
+    }
+
+    fun setGoogleDriveConnected(connected: Boolean) {
+        update {
+            it.copy(
+                googleDriveConnected = connected,
+                googleDriveAutoSync = if (connected) it.googleDriveAutoSync else false
+            )
+        }
+    }
+
+    fun setGoogleDriveAutoSync(enabled: Boolean) {
+        update { it.copy(googleDriveAutoSync = enabled) }
+    }
+
+    fun setLastLocalSyncEpochMs(epochMs: Long) {
+        update { it.copy(lastLocalSyncEpochMs = epochMs) }
+    }
+
+    fun setLastDriveSyncEpochMs(epochMs: Long) {
+        update { it.copy(lastDriveSyncEpochMs = epochMs) }
+    }
+
+    fun setLastDriveBackupEpochMs(epochMs: Long) {
+        update { it.copy(lastDriveBackupEpochMs = epochMs) }
     }
 
     fun setUseDifferentRewriteProvider(enabled: Boolean) {
@@ -388,7 +424,14 @@ class VoiceFlowSettings(private val appContext: Context) {
                         val cleaned = token.trim()
                         if (cleaned.isEmpty()) null else runCatching { KeyboardPillId.valueOf(cleaned) }.getOrNull()
                     }
-            )
+            ),
+            localSyncFolderUri = prefs.getString(KEY_LOCAL_SYNC_URI, "") ?: "",
+            localSyncFolderLabel = prefs.getString(KEY_LOCAL_SYNC_LABEL, "") ?: "",
+            googleDriveConnected = prefs.getBoolean(KEY_GDRIVE_CONNECTED, false),
+            googleDriveAutoSync = prefs.getBoolean(KEY_GDRIVE_AUTO_SYNC, false),
+            lastLocalSyncEpochMs = prefs.getLong(KEY_LAST_LOCAL_SYNC_MS, 0L),
+            lastDriveSyncEpochMs = prefs.getLong(KEY_LAST_DRIVE_SYNC_MS, 0L),
+            lastDriveBackupEpochMs = prefs.getLong(KEY_LAST_DRIVE_BACKUP_MS, 0L)
         )
     }
 
@@ -418,6 +461,13 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putString(KEY_KEYBOARD_HEIGHT_MODE, config.keyboardHeightMode.name)
             .putString(KEY_TRANSLATE_TARGET_LANG, config.translateTargetLanguage)
             .putString(KEY_TOP_BAR_PILL_ORDER, config.topBarPillOrder.joinToString(",") { it.name })
+            .putString(KEY_LOCAL_SYNC_URI, config.localSyncFolderUri)
+            .putString(KEY_LOCAL_SYNC_LABEL, config.localSyncFolderLabel)
+            .putBoolean(KEY_GDRIVE_CONNECTED, config.googleDriveConnected)
+            .putBoolean(KEY_GDRIVE_AUTO_SYNC, config.googleDriveAutoSync)
+            .putLong(KEY_LAST_LOCAL_SYNC_MS, config.lastLocalSyncEpochMs)
+            .putLong(KEY_LAST_DRIVE_SYNC_MS, config.lastDriveSyncEpochMs)
+            .putLong(KEY_LAST_DRIVE_BACKUP_MS, config.lastDriveBackupEpochMs)
             .apply()
     }
 
@@ -448,5 +498,12 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_KEYBOARD_HEIGHT_MODE = "keyboard_height_mode"
         private const val KEY_TRANSLATE_TARGET_LANG = "translate_target_lang"
         private const val KEY_TOP_BAR_PILL_ORDER = "top_bar_pill_order"
+        private const val KEY_LOCAL_SYNC_URI = "local_sync_folder_uri"
+        private const val KEY_LOCAL_SYNC_LABEL = "local_sync_folder_label"
+        private const val KEY_GDRIVE_CONNECTED = "gdrive_connected"
+        private const val KEY_GDRIVE_AUTO_SYNC = "gdrive_auto_sync"
+        private const val KEY_LAST_LOCAL_SYNC_MS = "last_local_sync_ms"
+        private const val KEY_LAST_DRIVE_SYNC_MS = "last_drive_sync_ms"
+        private const val KEY_LAST_DRIVE_BACKUP_MS = "last_drive_backup_ms"
     }
 }

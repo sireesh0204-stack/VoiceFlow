@@ -84,6 +84,12 @@ class VoiceFlowImeService : InputMethodService() {
         SCRATCHPAD
     }
 
+    private enum class VoiceCaptureTarget {
+        HOST_FIELD,
+        SCRATCHPAD,
+        SNIPPET_DRAFT
+    }
+
     private data class ImeThemePalette(
         val rootColors: IntArray,
         val deckColor: Int,
@@ -126,7 +132,25 @@ class VoiceFlowImeService : InputMethodService() {
 
     private var lastUndoText: String? = null
     private var lastTranscriptText: String = ""
-    private var captureNextCommitToScratchpad: Boolean = false
+    private var voiceCaptureTarget: VoiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+
+    // Cross-deck feedback pill state
+    private var activeToastMessage: String? = null
+    private var activeToastIsError: Boolean = false
+    private var deckToastView: TextView? = null
+    private val hideToastRunnable = Runnable {
+        activeToastMessage = null
+        deckToastView?.visibility = View.GONE
+    }
+
+    // Inline Snippet Composer state
+    private var isSnippetComposerOpen: Boolean = false
+    private var snippetDraftText: String = ""
+    private var snippetLivePreviewView: TextView? = null
+
+    // Scratchpad live capture state
+    private var scratchpadLiveDraft: String = ""
+    private var scratchpadLivePreviewView: TextView? = null
 
     // Summary deck state
     private var summaryLoading: Boolean = false
@@ -250,12 +274,44 @@ class VoiceFlowImeService : InputMethodService() {
                     state is DictationState.Processing
                 rootContainer?.setActive(active)
                 updateStatusBanner(state)
+                if (state is DictationState.Feedback) {
+                    showDeckToast(state.message, state.isError)
+                }
                 if (state is DictationState.Listening) {
                     val preview = state.displayPreview.trim()
                     if (preview.isNotEmpty()) {
                         lastTranscriptText = preview
-                        updateTranscriptView(preview)
+                        when (voiceCaptureTarget) {
+                            VoiceCaptureTarget.HOST_FIELD -> updateTranscriptView(preview)
+                            VoiceCaptureTarget.SCRATCHPAD -> {
+                                scratchpadLiveDraft = preview
+                                scratchpadLivePreviewView?.text = preview
+                            }
+                            VoiceCaptureTarget.SNIPPET_DRAFT -> {
+                                snippetDraftText = preview
+                                snippetLivePreviewView?.text = preview
+                            }
+                        }
                     }
+                } else if (state is DictationState.Idle &&
+                    voiceCaptureTarget != VoiceCaptureTarget.HOST_FIELD &&
+                    currentDeck == DeckMode.SCRATCHPAD
+                ) {
+                    renderDeck()
+                }
+            }
+        }
+        scope.launch {
+            VoiceFlowApp.instance.snippets.snippets.collect {
+                if (isInputViewShown && currentDeck == DeckMode.SNIPPETS && !isSnippetComposerOpen) {
+                    renderDeck()
+                }
+            }
+        }
+        scope.launch {
+            VoiceFlowApp.instance.scratchpad.notes.collect {
+                if (isInputViewShown && currentDeck == DeckMode.SCRATCHPAD) {
+                    renderDeck()
                 }
             }
         }
@@ -432,25 +488,32 @@ class VoiceFlowImeService : InputMethodService() {
             setOnClickListener {
                 if (isPasswordField()) {
                     DictationBus.showFeedback("Disabled on password fields", isError = true)
+                    showDeckToast("Disabled on password fields", isError = true)
                     return@setOnClickListener
                 }
                 if (DictationBus.isSessionActive()) {
                     DictationForegroundService.stopAndInsert(this@VoiceFlowImeService)
                     return@setOnClickListener
                 }
-                if (currentDeck == DeckMode.SCRATCHPAD) {
-                    captureNextCommitToScratchpad = true
-                    DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
-                } else {
-                    captureNextCommitToScratchpad = false
-                    if (currentDeck != DeckMode.VOICE) {
-                        currentDeck = DeckMode.VOICE
-                        rebuildTopBar()
-                        renderDeck()
+                when (currentDeck) {
+                    DeckMode.SCRATCHPAD -> {
+                        startScratchpadRecording()
                     }
-                    lastTranscriptText = ""
-                    updateTranscriptView("")
-                    DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
+                    DeckMode.SNIPPETS -> {
+                        isSnippetComposerOpen = true
+                        startSnippetDictation()
+                    }
+                    else -> {
+                        voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                        if (currentDeck != DeckMode.VOICE) {
+                            currentDeck = DeckMode.VOICE
+                            rebuildTopBar()
+                            renderDeck()
+                        }
+                        lastTranscriptText = ""
+                        updateTranscriptView("")
+                        DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
+                    }
                 }
             }
         }
@@ -813,8 +876,12 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     private fun switchDeck(next: DeckMode) {
-        if (next != DeckMode.SCRATCHPAD) {
-            captureNextCommitToScratchpad = false
+        if (next != DeckMode.SNIPPETS) {
+            isSnippetComposerOpen = false
+        }
+        if (!DictationBus.isSessionActive()) {
+            voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+            scratchpadLiveDraft = ""
         }
         currentDeck = next
         rebuildTopBar()
@@ -829,7 +896,9 @@ class VoiceFlowImeService : InputMethodService() {
         translateTargetLang = cfg.translateTargetLanguage
         currentPillOrder = KeyboardPillId.normalizeOrder(cfg.topBarPillOrder).toMutableList()
         isDraggingPill = false
-        captureNextCommitToScratchpad = false
+        isSnippetComposerOpen = false
+        voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+        scratchpadLiveDraft = ""
         currentDeck = DeckMode.VOICE
         lastUndoText = null
         undoButtonView?.visibility = View.GONE
@@ -869,6 +938,8 @@ class VoiceFlowImeService : InputMethodService() {
     private fun renderDeck() {
         val host = deckHost ?: return
         host.removeAllViews()
+        snippetLivePreviewView = null
+        scratchpadLivePreviewView = null
         val view = when (currentDeck) {
             DeckMode.VOICE -> buildVoiceDeckView()
             DeckMode.TONES -> buildTonesDeckView()
@@ -880,6 +951,72 @@ class VoiceFlowImeService : InputMethodService() {
             DeckMode.SCRATCHPAD -> buildScratchpadDeckView()
         }
         host.addView(view)
+
+        val toast = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+            gravity = Gravity.CENTER
+            elevation = dp(6f).toFloat()
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(10f) }
+            visibility = View.GONE
+        }
+        deckToastView = toast
+        host.addView(toast)
+        val msg = activeToastMessage
+        if (!msg.isNullOrBlank()) {
+            applyToastAppearance(toast, msg, activeToastIsError)
+        }
+    }
+
+    private fun showDeckToast(message: String, isError: Boolean, durationMs: Long = 1600L) {
+        val clean = message.trim()
+        if (clean.isEmpty()) return
+        activeToastMessage = clean
+        activeToastIsError = isError
+        val tv = deckToastView
+        if (tv != null) {
+            tv.removeCallbacks(hideToastRunnable)
+            applyToastAppearance(tv, clean, isError)
+            tv.postDelayed(hideToastRunnable, durationMs)
+        }
+    }
+
+    private fun applyToastAppearance(tv: TextView, message: String, isError: Boolean) {
+        tv.text = message
+        tv.setTextColor(if (isError) Color.parseColor("#FECACA") else Color.parseColor("#E2F5EA"))
+        tv.background = GradientDrawable().apply {
+            cornerRadius = dp(14f).toFloat()
+            setColor(if (isError) Color.argb(232, 110, 32, 36) else Color.argb(232, 26, 62, 46))
+        }
+        tv.visibility = View.VISIBLE
+    }
+
+    private fun openSnippetsInApp() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_SETTINGS_SNIPPETS)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    private fun startSnippetDictation() {
+        voiceCaptureTarget = VoiceCaptureTarget.SNIPPET_DRAFT
+        showDeckToast("Listening for snippet...", isError = false, durationMs = 1200L)
+        DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        renderDeck()
+    }
+
+    private fun startScratchpadRecording() {
+        voiceCaptureTarget = VoiceCaptureTarget.SCRATCHPAD
+        scratchpadLiveDraft = ""
+        showDeckToast("Listening for Scratchpad...", isError = false, durationMs = 1200L)
+        DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        renderDeck()
     }
 
     // -------------------------------------------------------------------------
@@ -1539,6 +1676,120 @@ class VoiceFlowImeService : InputMethodService() {
         val items = store.snippets.value
         val box = deckContainer()
 
+        if (isSnippetComposerOpen) {
+            val isRecordingSnippet = DictationBus.isSessionActive() &&
+                voiceCaptureTarget == VoiceCaptureTarget.SNIPPET_DRAFT
+
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8f) }
+            }
+            header.addView(
+                TextView(this).apply {
+                    text = if (isRecordingSnippet) "🎙 Dictating Snippet..." else "New Snippet"
+                    setTextColor(Color.parseColor("#81B89A"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+            )
+            header.addView(makeTinyTagBtn("Cancel", palette.secondaryTextColor) {
+                if (isRecordingSnippet) {
+                    DictationForegroundService.cancel(this)
+                }
+                voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                isSnippetComposerOpen = false
+                snippetDraftText = ""
+                renderDeck()
+            })
+            box.addView(header)
+
+            val draftScroll = ScrollView(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(palette.cardColor)
+                    if (isRecordingSnippet) {
+                        setStroke(dp(1f), Color.parseColor("#7AB893"))
+                    }
+                }
+                setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            val draftTv = TextView(this).apply {
+                typeface = courierTypeface
+                text = snippetDraftText.ifBlank {
+                    "Tap 🎙 Dictate (or mic below) to speak your address/template, tap Paste, or Type in App."
+                }
+                setTextColor(
+                    if (snippetDraftText.isBlank()) palette.hintTextColor else palette.primaryTextColor
+                )
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(dp(2f).toFloat(), 1.2f)
+            }
+            snippetLivePreviewView = draftTv
+            draftScroll.addView(draftTv)
+            box.addView(draftScroll)
+
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8f) }
+            }
+            btnRow.addView(
+                makeTinyTagBtn(
+                    if (isRecordingSnippet) "Stop" else "🎙 Dictate",
+                    if (isRecordingSnippet) Color.parseColor("#E08B8B") else Color.parseColor("#7AB893")
+                ) {
+                    if (isRecordingSnippet) {
+                        DictationForegroundService.stopAndInsert(this)
+                    } else {
+                        startSnippetDictation()
+                    }
+                }
+            )
+            btnRow.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+            btnRow.addView(makeTinyTagBtn("Paste", palette.accentTextColor) {
+                val pasted = readSystemClipboardText().ifBlank { readSelectedOrAllFieldText() }
+                if (pasted.isBlank()) {
+                    showDeckToast("Clipboard is empty — tap 🎙 Dictate or Type ↗", isError = true)
+                } else {
+                    snippetDraftText = pasted
+                    showDeckToast("Pasted into draft", isError = false, durationMs = 900L)
+                    renderDeck()
+                }
+            })
+            btnRow.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+            btnRow.addView(makeTinyTagBtn("Type ↗", palette.secondaryTextColor) {
+                openSnippetsInApp()
+            })
+            btnRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            btnRow.addView(makeTinyTagBtn("Save", Color.parseColor("#7AB893")) {
+                val body = snippetDraftText.trim()
+                if (body.isEmpty()) {
+                    showDeckToast("Dictate, paste, or type text first", isError = true)
+                } else {
+                    store.saveSnippet(
+                        title = body.lineSequence().firstOrNull()?.take(24).orEmpty(),
+                        body = body
+                    )
+                    isSnippetComposerOpen = false
+                    snippetDraftText = ""
+                    voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                    showDeckToast("Snippet saved", isError = false, durationMs = 1100L)
+                    renderDeck()
+                }
+            })
+            box.addView(btnRow)
+            return box
+        }
+
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1549,24 +1800,21 @@ class VoiceFlowImeService : InputMethodService() {
         }
         header.addView(
             TextView(this).apply {
-                text = "Snippets · ${items.size} (0ms offline)"
+                text = "Snippets · ${items.size}"
                 setTextColor(palette.primaryTextColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
-        header.addView(makeTinyTagBtn("+ Save Text", Color.parseColor("#7AB893")) {
-            val txt = readSelectedOrAllFieldText()
-                .ifBlank { lastTranscriptText.trim() }
-                .ifBlank { readSystemClipboardText() }
-            if (txt.isBlank()) {
-                DictationBus.showFeedback("Type or copy text first to save", isError = true)
-            } else {
-                store.saveSnippet(title = txt.lineSequence().firstOrNull()?.take(24).orEmpty(), body = txt)
-                DictationBus.showFeedback("Snippet saved", isError = false, durationMs = 900L)
-                renderDeck()
-            }
+        header.addView(makeTinyTagBtn("+ New", Color.parseColor("#7AB893")) {
+            isSnippetComposerOpen = true
+            snippetDraftText = ""
+            renderDeck()
+        })
+        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        header.addView(makeTinyTagBtn("Type ↗", palette.accentTextColor) {
+            openSnippetsInApp()
         })
         header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
         header.addView(makeTinyTagBtn("Back", palette.secondaryTextColor) {
@@ -1577,7 +1825,7 @@ class VoiceFlowImeService : InputMethodService() {
         if (items.isEmpty()) {
             box.addView(
                 TextView(this).apply {
-                    text = "No snippets saved yet.\nTap \"+ Save Text\" above or add templates with voice triggers inside VoiceFlow → Settings."
+                    text = "No snippets saved yet.\nTap \"+ New\" to dictate or paste your address right here, or tap \"Type ↗\" to type it in Settings."
                     setTextColor(palette.secondaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
@@ -2086,6 +2334,8 @@ class VoiceFlowImeService : InputMethodService() {
         val palette = themePalette()
         val store = VoiceFlowApp.instance.scratchpad
         val notes = store.notes.value
+        val isRecordingNote = DictationBus.isSessionActive() &&
+            voiceCaptureTarget == VoiceCaptureTarget.SCRATCHPAD
         val box = deckContainer()
 
         val header = LinearLayout(this).apply {
@@ -2098,23 +2348,37 @@ class VoiceFlowImeService : InputMethodService() {
         }
         header.addView(
             TextView(this).apply {
-                text = "Scratchpad · Tap mic to capture"
+                text = if (isRecordingNote) "🎙 Recording..." else "Scratchpad"
                 setTextColor(Color.parseColor("#C2A78E"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
         )
-        header.addView(makeTinyTagBtn("+ Save Text", Color.parseColor("#7AB893")) {
-            val txt = readSelectedOrAllFieldText()
+        header.addView(
+            makeTinyTagBtn(
+                if (isRecordingNote) "Stop & Save" else "🎙 Record",
+                if (isRecordingNote) Color.parseColor("#E08B8B") else Color.parseColor("#7AB893")
+            ) {
+                if (isRecordingNote) {
+                    DictationForegroundService.stopAndInsert(this)
+                } else {
+                    startScratchpadRecording()
+                }
+            }
+        )
+        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        header.addView(makeTinyTagBtn("+ Paste", palette.accentTextColor) {
+            val txt = readSystemClipboardText()
+                .ifBlank { readSelectedOrAllFieldText() }
                 .ifBlank { lastTranscriptText.trim() }
-                .ifBlank { readSystemClipboardText() }
             if (txt.isBlank()) {
-                DictationBus.showFeedback("Tap the mic below to record a note", isError = true)
+                showDeckToast("Clipboard is empty — tap 🎙 Record", isError = true)
             } else {
                 store.addNote(txt)
+                showDeckToast("Note saved to Scratchpad", isError = false, durationMs = 1000L)
                 renderDeck()
             }
         })
@@ -2124,25 +2388,61 @@ class VoiceFlowImeService : InputMethodService() {
         })
         box.addView(header)
 
-        if (notes.isEmpty()) {
-            box.addView(
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        if (isRecordingNote) {
+            val liveCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(palette.cardHighlightColor)
+                    setStroke(dp(1f), Color.parseColor("#C2A78E"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8f) }
+            }
+            liveCard.addView(
                 TextView(this).apply {
-                    text = "Your offline voice notes vault.\nTap the mic pill below while on Scratchpad to dictate notes directly here without typing into the app above."
+                    text = "Listening — tap Stop & Save or mic when done"
+                    setTextColor(Color.parseColor("#D4BA7A"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setPadding(0, 0, 0, dp(4f))
+                }
+            )
+            val previewTv = TextView(this).apply {
+                typeface = courierTypeface
+                text = scratchpadLiveDraft.ifBlank { "Speak your note..." }
+                setTextColor(palette.primaryTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setLineSpacing(dp(2f).toFloat(), 1.2f)
+            }
+            scratchpadLivePreviewView = previewTv
+            liveCard.addView(previewTv)
+            listCol.addView(liveCard)
+        }
+
+        if (notes.isEmpty() && !isRecordingNote) {
+            listCol.addView(
+                TextView(this).apply {
+                    text = "Your offline voice notes vault.\nTap \"🎙 Record\" (or the mic below) to dictate notes right here, or tap \"+ Paste\" to save copied text."
                     setTextColor(palette.secondaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
                 }
             )
         } else {
-            val scroll = ScrollView(this).apply {
-                isVerticalScrollBarEnabled = true
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            }
-            val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             notes.forEach { listCol.addView(buildScratchpadNoteCard(it)) }
-            scroll.addView(listCol)
-            box.addView(scroll)
         }
+        scroll.addView(listCol)
+        box.addView(scroll)
         return box
     }
 
@@ -2284,32 +2584,84 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     private fun handleImeBoxCommand(cmd: LiveBoxCommand) {
-        val ic = currentInputConnection ?: return
         if (isPasswordField()) return
+
+        // Handle Scratchpad / Snippet dictation BEFORE requiring currentInputConnection
+        if (voiceCaptureTarget != VoiceCaptureTarget.HOST_FIELD) {
+            when (cmd) {
+                is LiveBoxCommand.CaptureBaseline -> {
+                    DictationBus.lastLiveDirectSucceeded = true
+                }
+                is LiveBoxCommand.UpdateLiveText -> {
+                    lastTranscriptText = cmd.text
+                    when (voiceCaptureTarget) {
+                        VoiceCaptureTarget.SCRATCHPAD -> {
+                            scratchpadLiveDraft = cmd.text
+                            val tv = scratchpadLivePreviewView
+                            if (tv != null) tv.text = cmd.text else renderDeck()
+                        }
+                        VoiceCaptureTarget.SNIPPET_DRAFT -> {
+                            snippetDraftText = cmd.text
+                            val tv = snippetLivePreviewView
+                            if (tv != null) {
+                                tv.text = cmd.text
+                                tv.setTextColor(themePalette().primaryTextColor)
+                            } else {
+                                renderDeck()
+                            }
+                        }
+                        VoiceCaptureTarget.HOST_FIELD -> Unit
+                    }
+                    DictationBus.lastLiveDirectSucceeded = true
+                }
+                is LiveBoxCommand.CommitFinalText -> {
+                    val target = voiceCaptureTarget
+                    voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                    when (target) {
+                        VoiceCaptureTarget.SCRATCHPAD -> {
+                            scratchpadLiveDraft = ""
+                            if (cmd.text.isNotBlank()) {
+                                VoiceFlowApp.instance.scratchpad.addNote(cmd.text)
+                                showDeckToast("Saved to Scratchpad", isError = false, durationMs = 1200L)
+                            }
+                        }
+                        VoiceCaptureTarget.SNIPPET_DRAFT -> {
+                            if (cmd.text.isNotBlank()) {
+                                snippetDraftText = cmd.text
+                                showDeckToast("Tap Save to store snippet", isError = false, durationMs = 1500L)
+                            }
+                        }
+                        VoiceCaptureTarget.HOST_FIELD -> Unit
+                    }
+                    DictationBus.updateState(DictationState.Idle)
+                    if (currentDeck == DeckMode.SCRATCHPAD || currentDeck == DeckMode.SNIPPETS) {
+                        renderDeck()
+                    }
+                }
+                is LiveBoxCommand.RevertBaseline -> {
+                    voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                    scratchpadLiveDraft = ""
+                    if (currentDeck == DeckMode.SCRATCHPAD || currentDeck == DeckMode.SNIPPETS) {
+                        renderDeck()
+                    }
+                }
+                is LiveBoxCommand.UndoLastRewrite -> Unit
+            }
+            return
+        }
+
+        val ic = currentInputConnection ?: return
         when (cmd) {
             is LiveBoxCommand.CaptureBaseline -> {
                 DictationBus.lastLiveDirectSucceeded = true
             }
             is LiveBoxCommand.UpdateLiveText -> {
                 lastTranscriptText = cmd.text
-                if (captureNextCommitToScratchpad) {
-                    return
-                }
                 updateTranscriptView(cmd.text)
                 ic.setComposingText(cmd.text, 1)
                 DictationBus.lastLiveDirectSucceeded = true
             }
             is LiveBoxCommand.CommitFinalText -> {
-                if (captureNextCommitToScratchpad) {
-                    captureNextCommitToScratchpad = false
-                    if (cmd.text.isNotBlank()) {
-                        VoiceFlowApp.instance.scratchpad.addNote(cmd.text)
-                        DictationBus.showFeedback("Saved to Scratchpad", isError = false, durationMs = 1000L)
-                    }
-                    DictationBus.updateState(DictationState.Idle)
-                    if (currentDeck == DeckMode.SCRATCHPAD) renderDeck()
-                    return
-                }
                 lastTranscriptText = cmd.text
                 updateTranscriptView(cmd.text)
                 if (cmd.replaceWholeField) {
@@ -2320,7 +2672,6 @@ class VoiceFlowImeService : InputMethodService() {
                 DictationBus.updateState(DictationState.Idle)
             }
             is LiveBoxCommand.RevertBaseline -> {
-                captureNextCommitToScratchpad = false
                 ic.setComposingText("", 1)
                 ic.finishComposingText()
             }

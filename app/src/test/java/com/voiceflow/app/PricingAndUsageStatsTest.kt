@@ -4,6 +4,7 @@ import com.voiceflow.app.accessibility.InputScopeSnapshot
 import com.voiceflow.app.accessibility.InputScopeTracker
 import com.voiceflow.app.data.ApiProviderProfile
 import com.voiceflow.app.data.AppThemeMode
+import com.voiceflow.app.data.ClipboardClip
 import com.voiceflow.app.data.ClipboardVaultReducer
 import com.voiceflow.app.data.KeyboardHeightMode
 import com.voiceflow.app.data.KeyboardPillId
@@ -12,8 +13,11 @@ import com.voiceflow.app.data.ModelPricingCatalog
 import com.voiceflow.app.data.OfflineMacroExpander
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.SavedSnippet
+import com.voiceflow.app.data.ScratchpadNote
 import com.voiceflow.app.data.ScratchpadReducer
 import com.voiceflow.app.data.SnippetsReducer
+import com.voiceflow.app.data.VoiceFlowBackupSerializer
+import com.voiceflow.app.data.VoiceFlowConfig
 import com.voiceflow.app.data.ThinkingEffort
 import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.data.UsageCallRecord
@@ -390,5 +394,51 @@ class PricingAndUsageStatsTest {
             KeyboardPillId.DEFAULT_ORDER,
             KeyboardPillId.move(KeyboardPillId.DEFAULT_ORDER, fromIndex = -1, toIndex = 2)
         )
+    }
+
+    @Test
+    fun backupSerializerRendersMarkdownAndRoundTripsWithoutSecrets() {
+        val notes = listOf(
+            ScratchpadNote("n1", "☐ Buy groceries\n☐ Call Mom", 1_798_000_000_000L),
+            ScratchpadNote("n2", "Quick idea about Windows app", 1_798_000_100_000L)
+        )
+        val md = VoiceFlowBackupSerializer.renderScratchpadMarkdown(notes) { "23 Dec 2026" }
+        assertTrue(md.startsWith("# VoiceFlow Scratchpad"))
+        assertTrue(md.contains("☐ Buy groceries"))
+        assertTrue(md.contains("Quick idea about Windows app"))
+
+        val snippets = listOf(
+            SavedSnippet("s1", "Home Address", "my address", "42 MG Road, Hyderabad", 1_798_000_000_000L)
+        )
+        val clips = listOf(
+            ClipboardClip("c1", "Pinned link https://example.com", 1_798_000_000_000L, pinned = true, source = "Selection")
+        )
+        val cfg = VoiceFlowConfig(
+            appThemeMode = AppThemeMode.TITANIUM_GLASS,
+            keyboardHeightMode = KeyboardHeightMode.TALL,
+            translateTargetLanguage = "Telugu",
+            customVocabulary = listOf("VoiceFlow", "HyperOS"),
+            topBarPillOrder = KeyboardPillId.move(KeyboardPillId.DEFAULT_ORDER, 3, 0),
+            usdToInrRate = 87.5f
+        )
+
+        val json = VoiceFlowBackupSerializer.serializeFullBackupJson(cfg, notes, snippets, clips, 1_798_000_200_000L)
+        // Security check: backup must NEVER contain API keys or OAuth tokens
+        assertFalse(json.contains("apiKey", ignoreCase = true))
+        assertFalse(json.contains("AIza"))
+        assertFalse(json.contains("sk-"))
+        assertFalse(json.contains("accessToken", ignoreCase = true))
+
+        val parsed = VoiceFlowBackupSerializer.parseFullBackupJson(json).getOrThrow()
+        assertEquals(2, parsed.notes.size)
+        assertEquals(1, parsed.snippets.size)
+        assertEquals("Home Address", parsed.snippets.first().title)
+        assertEquals(1, parsed.clips.size)
+        assertTrue(parsed.clips.first().pinned)
+        assertEquals(AppThemeMode.TITANIUM_GLASS, parsed.appThemeMode)
+        assertEquals(KeyboardHeightMode.TALL, parsed.keyboardHeightMode)
+        assertEquals("Telugu", parsed.translateTargetLanguage)
+        assertEquals(KeyboardPillId.CLIPBOARD, parsed.topBarPillOrder.first())
+        assertEquals(87.5f, parsed.usdToInrRate, 0.001f)
     }
 }

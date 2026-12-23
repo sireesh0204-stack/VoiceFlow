@@ -137,6 +137,24 @@ class ClipboardVaultStore(
         persist(updated)
     }
 
+    @Synchronized
+    fun mergeClips(incoming: List<ClipboardClip>) {
+        if (incoming.isEmpty()) return
+        var current = _clips.value
+        incoming.forEach { clip ->
+            current = ClipboardVaultReducer.save(
+                existing = current,
+                rawText = clip.text,
+                pinned = clip.pinned,
+                source = clip.source,
+                nowEpochMs = clip.timestampEpochMs,
+                idFactory = { clip.id }
+            )
+        }
+        _clips.value = current
+        persist(current)
+    }
+
     private fun load(): List<ClipboardClip> {
         val encrypted = prefs.getString(KEY_CLIPS_ENC, null) ?: return emptyList()
         val decrypted = keyStore.decryptString(encrypted) ?: return emptyList()

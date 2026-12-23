@@ -116,6 +116,24 @@ class ScratchpadStore(
         persist(updated)
     }
 
+    @Synchronized
+    fun mergeNotes(incoming: List<ScratchpadNote>) {
+        if (incoming.isEmpty()) return
+        val mergedById = linkedMapOf<String, ScratchpadNote>()
+        (_notes.value + incoming).forEach { note ->
+            val prev = mergedById[note.id]
+            if (prev == null || note.createdEpochMs >= prev.createdEpochMs) {
+                mergedById[note.id] = note
+            }
+        }
+        val deduped = mergedById.values
+            .distinctBy { it.text.trim() }
+            .sortedByDescending { it.createdEpochMs }
+            .take(ScratchpadReducer.MAX_NOTES)
+        _notes.value = deduped
+        persist(deduped)
+    }
+
     private fun load(): List<ScratchpadNote> {
         val encrypted = prefs.getString(KEY_NOTES_ENC, null) ?: return emptyList()
         val decrypted = keyStore.decryptString(encrypted) ?: return emptyList()

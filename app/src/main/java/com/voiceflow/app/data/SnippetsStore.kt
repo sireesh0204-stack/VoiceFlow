@@ -122,6 +122,23 @@ class SnippetsStore(
         persist(updated)
     }
 
+    @Synchronized
+    fun mergeSnippets(incoming: List<SavedSnippet>) {
+        if (incoming.isEmpty()) return
+        val mergedById = linkedMapOf<String, SavedSnippet>()
+        (_snippets.value + incoming).forEach { snippet ->
+            val prev = mergedById[snippet.id]
+            if (prev == null || snippet.updatedEpochMs >= prev.updatedEpochMs) {
+                mergedById[snippet.id] = snippet
+            }
+        }
+        val finalList = mergedById.values
+            .sortedByDescending { it.updatedEpochMs }
+            .take(SnippetsReducer.MAX_SNIPPETS)
+        _snippets.value = finalList
+        persist(finalList)
+    }
+
     private fun load(): List<SavedSnippet> {
         val encrypted = prefs.getString(KEY_SNIPPETS_ENC, null) ?: return emptyList()
         val decrypted = keyStore.decryptString(encrypted) ?: return emptyList()

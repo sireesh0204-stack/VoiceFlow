@@ -7,6 +7,15 @@ import com.voiceflow.app.data.SecureKeyStore
 import com.voiceflow.app.data.UsageStatsStore
 import com.voiceflow.app.data.VoiceFlowSettings
 import com.voiceflow.app.local.LocalModelManager
+import com.voiceflow.app.sync.GoogleDriveSyncManager
+import com.voiceflow.app.sync.LocalFolderSyncManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -40,6 +49,9 @@ class VoiceFlowApp : Application() {
     lateinit var httpClient: OkHttpClient
         private set
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var autoSyncJob: Job? = null
+
     override fun onCreate() {
         super.onCreate()
         instance = this
@@ -60,6 +72,27 @@ class VoiceFlowApp : Application() {
             .writeTimeout(30, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
             .build()
+
+        // Real-time debounced Scratchpad sync (Local/Obsidian folder + opt-in Google Drive)
+        appScope.launch {
+            scratchpad.notes.drop(1).collect {
+                scheduleScratchpadAutoSync()
+            }
+        }
+    }
+
+    fun scheduleScratchpadAutoSync() {
+        autoSyncJob?.cancel()
+        autoSyncJob = appScope.launch {
+            delay(1200L)
+            val cfg = settings.current
+            if (cfg.localSyncFolderUri.isNotBlank()) {
+                LocalFolderSyncManager.syncScratchpadNow(this@VoiceFlowApp)
+            }
+            if (cfg.googleDriveConnected && cfg.googleDriveAutoSync) {
+                GoogleDriveSyncManager.silentSyncScratchpad(this@VoiceFlowApp)
+            }
+        }
     }
 
     companion object {
