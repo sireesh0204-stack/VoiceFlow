@@ -32,6 +32,8 @@ data class VoiceFlowConfig(
     val topBarPillOrder: List<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER,
     val localSyncFolderUri: String = "",
     val localSyncFolderLabel: String = "",
+    val liveSyncFileUri: String = "",
+    val liveSyncFileLabel: String = "",
     val googleDriveConnected: Boolean = false,
     val googleDriveAutoSync: Boolean = false,
     val lastLocalSyncEpochMs: Long = 0L,
@@ -141,6 +143,10 @@ class VoiceFlowSettings(private val appContext: Context) {
 
     fun setLocalSyncFolder(uri: String, label: String) {
         update { it.copy(localSyncFolderUri = uri.trim(), localSyncFolderLabel = label.trim()) }
+    }
+
+    fun setLiveSyncFile(uri: String, label: String) {
+        update { it.copy(liveSyncFileUri = uri.trim(), liveSyncFileLabel = label.trim()) }
     }
 
     fun setGoogleDriveConnected(connected: Boolean) {
@@ -427,6 +433,8 @@ class VoiceFlowSettings(private val appContext: Context) {
             ),
             localSyncFolderUri = prefs.getString(KEY_LOCAL_SYNC_URI, "") ?: "",
             localSyncFolderLabel = prefs.getString(KEY_LOCAL_SYNC_LABEL, "") ?: "",
+            liveSyncFileUri = prefs.getString(KEY_LIVE_SYNC_FILE_URI, "") ?: "",
+            liveSyncFileLabel = prefs.getString(KEY_LIVE_SYNC_FILE_LABEL, "") ?: "",
             googleDriveConnected = prefs.getBoolean(KEY_GDRIVE_CONNECTED, false),
             googleDriveAutoSync = prefs.getBoolean(KEY_GDRIVE_AUTO_SYNC, false),
             lastLocalSyncEpochMs = prefs.getLong(KEY_LAST_LOCAL_SYNC_MS, 0L),
@@ -463,6 +471,8 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putString(KEY_TOP_BAR_PILL_ORDER, config.topBarPillOrder.joinToString(",") { it.name })
             .putString(KEY_LOCAL_SYNC_URI, config.localSyncFolderUri)
             .putString(KEY_LOCAL_SYNC_LABEL, config.localSyncFolderLabel)
+            .putString(KEY_LIVE_SYNC_FILE_URI, config.liveSyncFileUri)
+            .putString(KEY_LIVE_SYNC_FILE_LABEL, config.liveSyncFileLabel)
             .putBoolean(KEY_GDRIVE_CONNECTED, config.googleDriveConnected)
             .putBoolean(KEY_GDRIVE_AUTO_SYNC, config.googleDriveAutoSync)
             .putLong(KEY_LAST_LOCAL_SYNC_MS, config.lastLocalSyncEpochMs)
@@ -500,6 +510,8 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_TOP_BAR_PILL_ORDER = "top_bar_pill_order"
         private const val KEY_LOCAL_SYNC_URI = "local_sync_folder_uri"
         private const val KEY_LOCAL_SYNC_LABEL = "local_sync_folder_label"
+        private const val KEY_LIVE_SYNC_FILE_URI = "live_sync_file_uri"
+        private const val KEY_LIVE_SYNC_FILE_LABEL = "live_sync_file_label"
         private const val KEY_GDRIVE_CONNECTED = "gdrive_connected"
         private const val KEY_GDRIVE_AUTO_SYNC = "gdrive_auto_sync"
         private const val KEY_LAST_LOCAL_SYNC_MS = "last_local_sync_ms"

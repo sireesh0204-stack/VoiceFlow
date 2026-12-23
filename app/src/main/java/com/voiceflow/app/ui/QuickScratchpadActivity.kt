@@ -1,10 +1,12 @@
 package com.voiceflow.app.ui
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
@@ -12,8 +14,11 @@ import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,12 +67,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -83,15 +91,18 @@ import com.voiceflow.app.service.DictationState
 import com.voiceflow.app.service.LiveBoxCommand
 import com.voiceflow.app.sync.GoogleDriveSyncManager
 import com.voiceflow.app.sync.LocalFolderSyncManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * Instant one-tap Quick Scratchpad activity launched from the Home Screen shortcut.
- * Shares the exact same encrypted `ScratchpadStore` as the keyboard deck and triggers
- * real-time Local/Obsidian folder + opt-in Google Drive sync automatically.
+ * - Auto-starts listening immediately on launch (zero extra clicks!).
+ * - Stopping dictation auto-saves the note straight into encrypted `ScratchpadStore`
+ *   and triggers real-time Local/Obsidian folder + Google Drive file sync automatically.
  */
 class QuickScratchpadActivity : ComponentActivity() {
 
@@ -118,6 +129,16 @@ class QuickScratchpadActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (DictationBus.externalCaptureActive) {
+            DictationBus.externalCaptureActive = false
+            if (DictationBus.isSessionActive()) {
+                DictationForegroundService.cancel(this)
+            }
+        }
+        super.onDestroy()
     }
 
     companion object {
@@ -160,9 +181,61 @@ private fun QuickScratchpadScreen(
 
     var draftText by remember { mutableStateOf("") }
     var isDictatingForPad by remember { mutableStateOf(false) }
+    var didAutoStart by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
     var convertingId by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var liveAmp by remember { mutableStateOf(0f) }
+    var micReceiving by remember { mutableStateOf(false) }
+    var micSilencedLive by remember { mutableStateOf(false) }
+
+    fun beginVoiceNote() {
+        if (DictationBus.isSessionActive()) return
+        DictationBus.externalCaptureActive = true
+        isDictatingForPad = true
+        draftText = ""
+        statusText = "Connecting to ${config.activeVoiceModelId.ifBlank { "model" }}..." to false
+        val started = DictationForegroundService.startDictation(context, RefinementStyle.NONE)
+        if (!started) {
+            isDictatingForPad = false
+            DictationBus.externalCaptureActive = false
+            val msg = (DictationBus.state.value as? DictationState.Feedback)?.message
+                ?: "Could not start dictation"
+            statusText = msg to true
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            beginVoiceNote()
+        } else {
+            statusText = "Grant Microphone permission to auto-record notes." to true
+        }
+    }
+
+    // Auto-start listening immediately when Quick Scratchpad opens!
+    LaunchedEffect(Unit) {
+        if (!didAutoStart) {
+            didAutoStart = true
+            val hasMic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                beginVoiceNote()
+            } else {
+                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            DictationBus.externalCaptureActive = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         DictationBus.boxCommands.collect { cmd ->
@@ -171,13 +244,20 @@ private fun QuickScratchpadScreen(
                 is LiveBoxCommand.UpdateLiveText -> draftText = cmd.text
                 is LiveBoxCommand.CommitFinalText -> {
                     isDictatingForPad = false
-                    if (cmd.text.isNotBlank()) {
-                        draftText = cmd.text
+                    DictationBus.externalCaptureActive = false
+                    val clean = cmd.text.trim()
+                    if (clean.isNotEmpty()) {
+                        app.scratchpad.addNote(clean)
+                        draftText = ""
+                        statusText = "Note saved & syncing..." to false
+                    } else {
+                        statusText = "No speech detected — tap Speak to try again." to false
                     }
-                    DictationBus.updateState(DictationState.Idle)
                 }
                 is LiveBoxCommand.RevertBaseline -> {
                     isDictatingForPad = false
+                    DictationBus.externalCaptureActive = false
+                    statusText = "No speech detected." to false
                 }
                 else -> Unit
             }
@@ -189,9 +269,43 @@ private fun QuickScratchpadScreen(
             val fb = dictationState as DictationState.Feedback
             if (fb.isError) {
                 isDictatingForPad = false
+                DictationBus.externalCaptureActive = false
                 statusText = fb.message to true
             }
         }
+    }
+
+    val activeMic = isDictatingForPad
+
+    LaunchedEffect(activeMic) {
+        if (!activeMic) {
+            liveAmp = 0f
+            micReceiving = false
+            micSilencedLive = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            liveAmp = DictationBus.liveAmplitude
+            micReceiving = DictationBus.micReceivingSignal
+            micSilencedLive = DictationBus.micSilenced
+            delay(80L)
+        }
+    }
+
+    val activeModelLabel = config.activeVoiceModelId.ifBlank { "No model selected" }
+    val micButtonLabel = when {
+        !activeMic -> "Speak a New Note"
+        dictationState is DictationState.Connecting -> "Connecting to $activeModelLabel…"
+        dictationState is DictationState.Processing -> (dictationState as DictationState.Processing).statusLabel
+        dictationState is DictationState.Listening -> {
+            val st = dictationState as DictationState.Listening
+            when {
+                st.micSilenced -> "⚠ Mic receiving silence — check mic / Bluetooth"
+                !st.supportsLiveInterim -> "Recording ($activeModelLabel) · Tap to Stop & Save"
+                else -> "Listening… Tap to Stop & Save Note"
+            }
+        }
+        else -> "Listening… Tap to Stop & Save Note"
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -218,7 +332,7 @@ private fun QuickScratchpadScreen(
                         color = VoiceFlowTokens.OnSurface
                     )
                     Text(
-                        text = "${notes.size} encrypted note${if (notes.size == 1) "" else "s"}",
+                        text = "${notes.size} encrypted note${if (notes.size == 1) "" else "s"} · $activeModelLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = VoiceFlowTokens.SilverMuted
                     )
@@ -246,6 +360,11 @@ private fun QuickScratchpadScreen(
                                     .onSuccess { parts.add("Folder synced") }
                                     .onFailure { parts.add(it.message ?: "Folder sync failed") }
                             }
+                            if (config.liveSyncFileUri.isNotBlank()) {
+                                LocalFolderSyncManager.syncScratchpadToLinkedFile(context)
+                                    .onSuccess { parts.add("Drive file synced") }
+                                    .onFailure { parts.add(it.message ?: "Drive file failed") }
+                            }
                             if (config.googleDriveConnected) {
                                 GoogleDriveSyncManager.silentSyncScratchpad(context)
                                     .onSuccess { parts.add("Drive synced") }
@@ -253,7 +372,7 @@ private fun QuickScratchpadScreen(
                             }
                             isSyncing = false
                             statusText = if (parts.isEmpty()) {
-                                "Enable Folder or Google Drive sync in Settings." to false
+                                "Link a folder or live Drive file in Settings." to false
                             } else {
                                 parts.joinToString(" · ") to false
                             }
@@ -283,60 +402,115 @@ private fun QuickScratchpadScreen(
                 }
             }
 
-            // Capture Card
+            // Capture Card (Auto-listens on launch + 1-tap Stop & Save!)
             SmokedGlassSurface(
                 cornerRadius = VoiceFlowTokens.RadiusXl,
                 contentPadding = 14.dp
             ) {
+                // Big 1-tap Speak / Stop & Save button
+                Button(
+                    onClick = {
+                        if (activeMic) {
+                            statusText = "Saving note..." to false
+                            DictationForegroundService.stopAndInsert(context)
+                        } else {
+                            val hasMic = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMic) {
+                                beginVoiceNote()
+                            } else {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(VoiceFlowTokens.RadiusMd),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (activeMic) Color(0xFFB91C1C) else VoiceFlowTokens.GeminiBlueDeep,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(vertical = 12.dp, horizontal = 14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = micButtonLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (activeMic) {
+                    Spacer(Modifier.height(8.dp))
+                    val barColor = when {
+                        micSilencedLive -> Color(0xFFFBBF24)
+                        micReceiving -> VoiceFlowTokens.LiveWsMint
+                        else -> VoiceFlowTokens.SilverSubtle
+                    }
+                    val level = (liveAmp * 5f).roundToInt().coerceIn(0, 5)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                micSilencedLive -> "⚠ No mic audio"
+                                micReceiving -> "Mic active"
+                                else -> "Waiting for audio..."
+                            },
+                            fontSize = 11.sp,
+                            color = barColor,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.height(14.dp)
+                        ) {
+                            val heights = listOf(4.dp, 7.dp, 12.dp, 9.dp, 5.dp)
+                            heights.forEachIndexed { idx, h ->
+                                val lit = !micSilencedLive && (idx < level || (micReceiving && idx == 0))
+                                Box(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .height(if (lit) h else 3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (lit) barColor else VoiceFlowTokens.SilverSubtle.copy(alpha = 0.35f))
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
                 OutlinedTextField(
                     value = draftText,
                     onValueChange = { draftText = it },
-                    placeholder = { Text("Speak or type a quick note...") },
+                    placeholder = {
+                        Text(if (activeMic) "Words appear live here..." else "Or type a note manually...")
+                    },
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = FontFamily.Monospace
                     ),
-                    minLines = 3,
-                    maxLines = 6,
+                    minLines = 2,
+                    maxLines = 5,
                     shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                     colors = smokedInputColors(),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val activeMic = isDictatingForPad && DictationBus.isSessionActive()
-                    OutlinedButton(
-                        onClick = {
-                            if (activeMic) {
-                                DictationForegroundService.stopAndInsert(context)
-                            } else {
-                                isDictatingForPad = true
-                                statusText = "Listening..." to false
-                                DictationForegroundService.startDictation(context, RefinementStyle.NONE)
-                            }
-                        },
-                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = if (activeMic) VoiceFlowTokens.ErrorLight else VoiceFlowTokens.LiveWsMint,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = if (activeMic) "Stop" else "Dictate",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (activeMic) VoiceFlowTokens.ErrorLight else VoiceFlowTokens.OnSurface
-                        )
-                    }
+
+                if (!activeMic && draftText.trim().isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
                     Button(
-                        enabled = draftText.trim().isNotEmpty(),
                         onClick = {
                             val clean = draftText.trim()
                             if (clean.isNotEmpty()) {
@@ -347,15 +521,15 @@ private fun QuickScratchpadScreen(
                         },
                         shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                            containerColor = VoiceFlowTokens.Success,
                             contentColor = Color.White
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Save Note", style = MaterialTheme.typography.labelSmall)
+                        Text("Save Typed Note", style = MaterialTheme.typography.labelSmall)
                     }
                 }
+
                 statusText?.let { (msg, isErr) ->
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -374,10 +548,10 @@ private fun QuickScratchpadScreen(
                     append("Folder: Off")
                 }
                 append("  ·  ")
-                if (config.googleDriveConnected) {
-                    append(if (config.googleDriveAutoSync) "Drive: Auto-sync" else "Drive: Manual")
-                } else {
-                    append("Drive: Off")
+                when {
+                    config.liveSyncFileUri.isNotBlank() -> append("Drive File: Live")
+                    config.googleDriveConnected -> append(if (config.googleDriveAutoSync) "Drive: Auto" else "Drive: Manual")
+                    else -> append("Drive: Off")
                 }
             }
             Text(
@@ -394,7 +568,7 @@ private fun QuickScratchpadScreen(
                     cornerRadius = VoiceFlowTokens.RadiusMd
                 ) {
                     Text(
-                        text = "No notes yet. Tap Dictate or type above to capture your first note.",
+                        text = "No notes yet. Just start speaking — tap Stop & Save when finished.",
                         style = MaterialTheme.typography.bodySmall,
                         color = VoiceFlowTokens.SilverMuted,
                         modifier = Modifier.padding(16.dp)

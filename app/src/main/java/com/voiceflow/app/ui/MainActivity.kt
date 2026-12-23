@@ -110,6 +110,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val linkLiveSyncFileLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            contentResolver.takePersistableUriPermission(uri, flags)
+        }
+        val label = DocumentFile.fromSingleUri(this, uri)?.name?.takeIf { it.isNotBlank() }
+            ?: VoiceFlowBackupSerializer.SCRATCHPAD_MD_FILENAME
+        VoiceFlowApp.instance.settings.setLiveSyncFile(uri.toString(), label)
+        lifecycleScope.launch {
+            LocalFolderSyncManager.syncScratchpadToLinkedFile(this@MainActivity)
+                .onSuccess { syncStatusFeedback = "Linked live file: $it" to false }
+                .onFailure { syncStatusFeedback = (it.message ?: "Live file sync failed") to true }
+        }
+    }
+
     private val driveAuthLauncher = registerForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
@@ -208,6 +226,18 @@ class MainActivity : ComponentActivity() {
                             runCatching {
                                 importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                             }.onFailure { syncStatusFeedback = "Could not open file picker." to true }
+                        },
+                        onLinkLiveSyncFile = {
+                            runCatching {
+                                linkLiveSyncFileLauncher.launch(VoiceFlowBackupSerializer.SCRATCHPAD_MD_FILENAME)
+                            }.onFailure { syncStatusFeedback = "Could not open file picker." to true }
+                        },
+                        onSyncLiveFileNow = {
+                            lifecycleScope.launch {
+                                LocalFolderSyncManager.syncScratchpadToLinkedFile(this@MainActivity)
+                                    .onSuccess { syncStatusFeedback = it to false }
+                                    .onFailure { syncStatusFeedback = (it.message ?: "Live file sync failed") to true }
+                            }
                         }
                     )
                 }
@@ -298,7 +328,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }.onFailure { err ->
-                syncStatusFeedback = "Google Drive setup needed (${err.message ?: "check OAuth Client ID"}). Use Local Folder Sync or Export Backup meanwhile." to true
+                val rawMsg = err.message.orEmpty()
+                val friendly = if (rawMsg.contains("10:") || rawMsg.contains("DEVELOPER_ERROR", ignoreCase = true) || rawMsg.contains("10")) {
+                    "Direct Drive OAuth requires 1-time Google Cloud Android Client ID setup (copy Package & SHA-1 below). Meanwhile, use 'Link Live Drive File' or 'Backup to Drive' — both work immediately!"
+                } else {
+                    "Drive OAuth unavailable (${rawMsg.ifBlank { "setup needed" }}). Use 'Link Live Drive File' or 'Backup to Drive' right above — both work with Google Drive right now!"
+                }
+                syncStatusFeedback = friendly to true
             }
         }
     }

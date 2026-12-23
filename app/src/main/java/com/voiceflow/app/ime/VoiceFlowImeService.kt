@@ -10,6 +10,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.text.InputType
 import android.text.TextUtils
@@ -119,12 +121,30 @@ class VoiceFlowImeService : InputMethodService() {
     private var currentPillOrder: MutableList<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER.toMutableList()
     private var isDraggingPill: Boolean = false
     private var statusTextView: TextView? = null
+    private var micMeterView: TextView? = null
     private var undoButtonView: TextView? = null
     private var transcriptScrollView: ScrollView? = null
     private var liveTranscriptView: TextView? = null
     private var deckHost: FrameLayout? = null
     private var orbView: RadialOrbitView? = null
     private var utilityViews: MutableList<Pair<TextView, Int>> = mutableListOf()
+
+    private val meterHandler = Handler(Looper.getMainLooper())
+    private var meterPolling: Boolean = false
+    private val meterTickRunnable = object : Runnable {
+        override fun run() {
+            val st = DictationBus.state.value
+            val keepPolling = isInputViewShown &&
+                (st is DictationState.Connecting || st is DictationState.Listening)
+            if (!keepPolling) {
+                meterPolling = false
+                updateMicMeterViews(st)
+                return
+            }
+            updateMicMeterViews(st)
+            meterHandler.postDelayed(this, 85L)
+        }
+    }
 
     private var currentTheme: AppThemeMode = AppThemeMode.GRAPHITE
     private var currentHeightMode: KeyboardHeightMode = KeyboardHeightMode.STANDARD
@@ -150,7 +170,13 @@ class VoiceFlowImeService : InputMethodService() {
 
     // Scratchpad live capture state
     private var scratchpadLiveDraft: String = ""
+    private var scratchpadLiveStatusView: TextView? = null
+    private var scratchpadMicMeterView: TextView? = null
     private var scratchpadLivePreviewView: TextView? = null
+    private var captureSessionPending: Boolean = false
+
+    private fun isRecordingFor(target: VoiceCaptureTarget): Boolean =
+        voiceCaptureTarget == target && (captureSessionPending || DictationBus.isSessionActive())
 
     // Summary deck state
     private var summaryLoading: Boolean = false
@@ -268,16 +294,43 @@ class VoiceFlowImeService : InputMethodService() {
 
         scope.launch {
             DictationBus.state.collect { state ->
+                if (DictationBus.externalCaptureActive) return@collect
                 orbView?.updateDictationState(state)
                 val active = state is DictationState.Connecting ||
                     state is DictationState.Listening ||
                     state is DictationState.Processing
                 rootContainer?.setActive(active)
+                if (state is DictationState.Connecting || state is DictationState.Listening) {
+                    startMicMeterPolling()
+                } else {
+                    stopMicMeterPolling()
+                }
                 updateStatusBanner(state)
+                updateMicMeterViews(state)
                 if (state is DictationState.Feedback) {
-                    showDeckToast(state.message, state.isError)
+                    showDeckToast(
+                        state.message,
+                        state.isError,
+                        durationMs = if (state.isError) 4500L else 1500L
+                    )
+                    if (state.isError) {
+                        captureSessionPending = false
+                        voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                        if (currentDeck == DeckMode.SCRATCHPAD || (currentDeck == DeckMode.SNIPPETS && isSnippetComposerOpen)) {
+                            renderDeck()
+                        } else if (currentDeck == DeckMode.VOICE && lastTranscriptText.isBlank()) {
+                            showErrorInTranscriptView(state.message)
+                        }
+                    }
+                }
+                if (state is DictationState.Connecting || state is DictationState.Processing) {
+                    captureSessionPending = false
+                    if (currentDeck == DeckMode.SCRATCHPAD || (currentDeck == DeckMode.SNIPPETS && isSnippetComposerOpen)) {
+                        renderDeck()
+                    }
                 }
                 if (state is DictationState.Listening) {
+                    captureSessionPending = false
                     val preview = state.displayPreview.trim()
                     if (preview.isNotEmpty()) {
                         lastTranscriptText = preview
@@ -285,17 +338,22 @@ class VoiceFlowImeService : InputMethodService() {
                             VoiceCaptureTarget.HOST_FIELD -> updateTranscriptView(preview)
                             VoiceCaptureTarget.SCRATCHPAD -> {
                                 scratchpadLiveDraft = preview
-                                scratchpadLivePreviewView?.text = preview
+                                val tv = scratchpadLivePreviewView
+                                if (tv != null) tv.text = preview else if (currentDeck == DeckMode.SCRATCHPAD) renderDeck()
                             }
                             VoiceCaptureTarget.SNIPPET_DRAFT -> {
                                 snippetDraftText = preview
-                                snippetLivePreviewView?.text = preview
+                                val tv = snippetLivePreviewView
+                                if (tv != null) tv.text = preview else if (currentDeck == DeckMode.SNIPPETS && isSnippetComposerOpen) renderDeck()
                             }
                         }
+                    } else if (currentDeck == DeckMode.SCRATCHPAD || (currentDeck == DeckMode.SNIPPETS && isSnippetComposerOpen)) {
+                        renderDeck()
                     }
                 } else if (state is DictationState.Idle &&
                     voiceCaptureTarget != VoiceCaptureTarget.HOST_FIELD &&
-                    currentDeck == DeckMode.SCRATCHPAD
+                    !captureSessionPending &&
+                    (currentDeck == DeckMode.SCRATCHPAD || currentDeck == DeckMode.SNIPPETS)
                 ) {
                     renderDeck()
                 }
@@ -362,6 +420,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        stopMicMeterPolling()
         rootContainer?.setRunning(false)
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.cancel(this)
@@ -491,7 +550,8 @@ class VoiceFlowImeService : InputMethodService() {
                     showDeckToast("Disabled on password fields", isError = true)
                     return@setOnClickListener
                 }
-                if (DictationBus.isSessionActive()) {
+                if (DictationBus.isSessionActive() || captureSessionPending) {
+                    captureSessionPending = false
                     DictationForegroundService.stopAndInsert(this@VoiceFlowImeService)
                     return@setOnClickListener
                 }
@@ -512,7 +572,14 @@ class VoiceFlowImeService : InputMethodService() {
                         }
                         lastTranscriptText = ""
                         updateTranscriptView("")
-                        DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
+                        val started = DictationForegroundService.startDictation(
+                            this@VoiceFlowImeService,
+                            RefinementStyle.NONE
+                        )
+                        if (!started) {
+                            captureSessionPending = false
+                            voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+                        }
                     }
                 }
             }
@@ -911,6 +978,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        stopMicMeterPolling()
         rootContainer?.setRunning(false)
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.stopAndInsert(this)
@@ -938,7 +1006,11 @@ class VoiceFlowImeService : InputMethodService() {
     private fun renderDeck() {
         val host = deckHost ?: return
         host.removeAllViews()
+        statusTextView = null
+        micMeterView = null
         snippetLivePreviewView = null
+        scratchpadLiveStatusView = null
+        scratchpadMicMeterView = null
         scratchpadLivePreviewView = null
         val view = when (currentDeck) {
             DeckMode.VOICE -> buildVoiceDeckView()
@@ -1006,16 +1078,28 @@ class VoiceFlowImeService : InputMethodService() {
 
     private fun startSnippetDictation() {
         voiceCaptureTarget = VoiceCaptureTarget.SNIPPET_DRAFT
-        showDeckToast("Listening for snippet...", isError = false, durationMs = 1200L)
-        DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        captureSessionPending = true
+        val started = DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        if (started) {
+            showDeckToast("Listening for snippet...", isError = false, durationMs = 1200L)
+        } else {
+            captureSessionPending = false
+            voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+        }
         renderDeck()
     }
 
     private fun startScratchpadRecording() {
         voiceCaptureTarget = VoiceCaptureTarget.SCRATCHPAD
+        captureSessionPending = true
         scratchpadLiveDraft = ""
-        showDeckToast("Listening for Scratchpad...", isError = false, durationMs = 1200L)
-        DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        val started = DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        if (started) {
+            showDeckToast("Listening for Scratchpad...", isError = false, durationMs = 1200L)
+        } else {
+            captureSessionPending = false
+            voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
+        }
         renderDeck()
     }
 
@@ -1046,6 +1130,16 @@ class VoiceFlowImeService : InputMethodService() {
         }
         statusTextView = statusTv
         header.addView(statusTv)
+
+        val meterTv = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dp(6f), 0, dp(6f), 0)
+            visibility = View.GONE
+            maxLines = 1
+        }
+        micMeterView = meterTv
+        header.addView(meterTv)
 
         val undoBtn = makeTinyTagBtn("Undo", Color.parseColor("#8AB4F8")) {
             performUndoRewrite()
@@ -1102,8 +1196,19 @@ class VoiceFlowImeService : InputMethodService() {
         box.addView(scroll)
 
         updateTranscriptView(lastTranscriptText)
-        updateStatusBanner(DictationBus.state.value)
+        val latestState = DictationBus.state.value
+        updateStatusBanner(latestState)
+        updateMicMeterViews(latestState)
+        if (latestState is DictationState.Feedback && latestState.isError && lastTranscriptText.isBlank()) {
+            showErrorInTranscriptView(latestState.message)
+        }
         return box
+    }
+
+    private fun showErrorInTranscriptView(message: String) {
+        val tv = liveTranscriptView ?: return
+        tv.text = "⚠ $message"
+        tv.setTextColor(Color.parseColor("#FCA5A5"))
     }
 
     private fun updateTranscriptView(text: String) {
@@ -1677,8 +1782,7 @@ class VoiceFlowImeService : InputMethodService() {
         val box = deckContainer()
 
         if (isSnippetComposerOpen) {
-            val isRecordingSnippet = DictationBus.isSessionActive() &&
-                voiceCaptureTarget == VoiceCaptureTarget.SNIPPET_DRAFT
+            val isRecordingSnippet = isRecordingFor(VoiceCaptureTarget.SNIPPET_DRAFT)
 
             val header = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -2334,8 +2438,7 @@ class VoiceFlowImeService : InputMethodService() {
         val palette = themePalette()
         val store = VoiceFlowApp.instance.scratchpad
         val notes = store.notes.value
-        val isRecordingNote = DictationBus.isSessionActive() &&
-            voiceCaptureTarget == VoiceCaptureTarget.SCRATCHPAD
+        val isRecordingNote = isRecordingFor(VoiceCaptureTarget.SCRATCHPAD)
         val box = deckContainer()
 
         val header = LinearLayout(this).apply {
@@ -2408,15 +2511,33 @@ class VoiceFlowImeService : InputMethodService() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(8f) }
             }
-            liveCard.addView(
-                TextView(this).apply {
-                    text = "Listening — tap Stop & Save or mic when done"
-                    setTextColor(Color.parseColor("#D4BA7A"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
-                    setPadding(0, 0, 0, dp(4f))
-                }
-            )
+            val statusRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 0, 0, dp(4f))
+            }
+            val liveStatusTv = TextView(this).apply {
+                text = scratchpadStatusLabel(DictationBus.state.value)
+                setTextColor(scratchpadStatusColor(DictationBus.state.value))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            scratchpadLiveStatusView = liveStatusTv
+            statusRow.addView(liveStatusTv)
+
+            val padMeterTv = TextView(this).apply {
+                typeface = Typeface.MONOSPACE
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setPadding(dp(6f), 0, 0, 0)
+                maxLines = 1
+            }
+            scratchpadMicMeterView = padMeterTv
+            statusRow.addView(padMeterTv)
+            liveCard.addView(statusRow)
+
             val previewTv = TextView(this).apply {
                 typeface = courierTypeface
                 text = scratchpadLiveDraft.ifBlank { "Speak your note..." }
@@ -2427,6 +2548,7 @@ class VoiceFlowImeService : InputMethodService() {
             scratchpadLivePreviewView = previewTv
             liveCard.addView(previewTv)
             listCol.addView(liveCard)
+            updateMicMeterViews(DictationBus.state.value)
         }
 
         if (notes.isEmpty() && !isRecordingNote) {
@@ -2584,6 +2706,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     private fun handleImeBoxCommand(cmd: LiveBoxCommand) {
+        if (DictationBus.externalCaptureActive) return
         if (isPasswordField()) return
 
         // Handle Scratchpad / Snippet dictation BEFORE requiring currentInputConnection
@@ -2616,6 +2739,7 @@ class VoiceFlowImeService : InputMethodService() {
                 }
                 is LiveBoxCommand.CommitFinalText -> {
                     val target = voiceCaptureTarget
+                    captureSessionPending = false
                     voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
                     when (target) {
                         VoiceCaptureTarget.SCRATCHPAD -> {
@@ -2639,6 +2763,7 @@ class VoiceFlowImeService : InputMethodService() {
                     }
                 }
                 is LiveBoxCommand.RevertBaseline -> {
+                    captureSessionPending = false
                     voiceCaptureTarget = VoiceCaptureTarget.HOST_FIELD
                     scratchpadLiveDraft = ""
                     if (currentDeck == DeckMode.SCRATCHPAD || currentDeck == DeckMode.SNIPPETS) {
@@ -2763,21 +2888,119 @@ class VoiceFlowImeService : InputMethodService() {
         imm?.showInputMethodPicker()
     }
 
+    private fun startMicMeterPolling() {
+        if (meterPolling) return
+        meterPolling = true
+        meterHandler.post(meterTickRunnable)
+    }
+
+    private fun stopMicMeterPolling() {
+        meterPolling = false
+        meterHandler.removeCallbacks(meterTickRunnable)
+    }
+
+    private fun formatSignalBars(amp: Float): String {
+        val level = (amp * 5f).roundToInt().coerceIn(0, 5)
+        return when (level) {
+            0 -> "▁▁▁▁▁"
+            1 -> "▁▂▁▁▁"
+            2 -> "▁▃▄▂▁"
+            3 -> "▂▄▆▃▂"
+            4 -> "▃▆█▅▃"
+            else -> "▅▇█▇▅"
+        }
+    }
+
+    private fun updateMicMeterViews(state: DictationState) {
+        val showMeter = state is DictationState.Connecting || state is DictationState.Listening
+        val silenced = DictationBus.micSilenced || (state is DictationState.Listening && state.micSilenced)
+        val receiving = DictationBus.micReceivingSignal
+        val palette = themePalette()
+
+        val text = when {
+            !showMeter -> ""
+            silenced -> "⚠ NO MIC"
+            else -> formatSignalBars(DictationBus.liveAmplitude)
+        }
+        val color = when {
+            silenced -> Color.parseColor("#FBBF24")
+            receiving -> Color.parseColor("#7AB893")
+            else -> palette.hintTextColor
+        }
+
+        micMeterView?.let { mv ->
+            if (showMeter) {
+                mv.visibility = View.VISIBLE
+                mv.text = text
+                mv.setTextColor(color)
+            } else {
+                mv.visibility = View.GONE
+            }
+        }
+        scratchpadMicMeterView?.let { pmv ->
+            if (showMeter) {
+                pmv.visibility = View.VISIBLE
+                pmv.text = text
+                pmv.setTextColor(color)
+            } else {
+                pmv.visibility = View.GONE
+            }
+        }
+        scratchpadLiveStatusView?.let { stv ->
+            stv.text = scratchpadStatusLabel(state)
+            stv.setTextColor(scratchpadStatusColor(state))
+        }
+    }
+
+    private fun scratchpadStatusLabel(state: DictationState): String {
+        val model = VoiceFlowApp.instance.settings.current.activeVoiceModelId.ifBlank { "model" }
+        return when (state) {
+            is DictationState.Connecting -> "Connecting · $model..."
+            is DictationState.Listening -> when {
+                state.micSilenced -> "⚠ Mic muted / no audio · $model"
+                !state.supportsLiveInterim -> "Recording ($model) · tap Stop & Save"
+                else -> "Listening · $model"
+            }
+            is DictationState.Processing -> state.statusLabel
+            else -> "Starting mic..."
+        }
+    }
+
+    private fun scratchpadStatusColor(state: DictationState): Int = when (state) {
+        is DictationState.Connecting -> themePalette().accentTextColor
+        is DictationState.Listening -> if (state.micSilenced) Color.parseColor("#FBBF24") else Color.parseColor("#7AB893")
+        is DictationState.Processing -> Color.parseColor("#C9B174")
+        else -> Color.parseColor("#D4BA7A")
+    }
+
     private fun updateStatusBanner(state: DictationState) {
         val tv = statusTextView ?: return
         val palette = themePalette()
+        val model = VoiceFlowApp.instance.settings.current.activeVoiceModelId.ifBlank { "model" }
         when (state) {
             is DictationState.Idle -> {
                 tv.text = defaultReadyLabel()
                 tv.setTextColor(palette.secondaryTextColor)
             }
             is DictationState.Connecting -> {
-                tv.text = "Connecting..."
+                tv.text = "Connecting · $model..."
                 tv.setTextColor(palette.accentTextColor)
             }
             is DictationState.Listening -> {
-                tv.text = "Listening..."
-                tv.setTextColor(Color.parseColor("#7AB893"))
+                when {
+                    state.micSilenced -> {
+                        tv.text = "⚠ Mic muted / no audio · $model"
+                        tv.setTextColor(Color.parseColor("#FBBF24"))
+                    }
+                    !state.supportsLiveInterim -> {
+                        tv.text = "Recording ($model) · tap mic to transcribe"
+                        tv.setTextColor(Color.parseColor("#7AB893"))
+                    }
+                    else -> {
+                        tv.text = "Listening · $model"
+                        tv.setTextColor(Color.parseColor("#7AB893"))
+                    }
+                }
             }
             is DictationState.Processing -> {
                 tv.text = state.statusLabel

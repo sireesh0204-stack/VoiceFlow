@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import com.voiceflow.app.data.RefinementStyle
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -24,7 +25,8 @@ sealed class DictationState {
         val finalText: String = "",
         val amplitude: Float = 0f,
         val supportsLiveInterim: Boolean = true,
-        val streamingDirectlyInBox: Boolean = false
+        val streamingDirectlyInBox: Boolean = false,
+        val micSilenced: Boolean = false
     ) : DictationState() {
         val displayPreview: String
             get() = interimText.ifBlank { finalText }
@@ -37,8 +39,14 @@ sealed class DictationState {
 
     data class Feedback(
         val message: String,
-        val isError: Boolean = false
-    ) : DictationState()
+        val isError: Boolean = false,
+        val id: Long = nextFeedbackId()
+    ) : DictationState() {
+        companion object {
+            private val seq = AtomicLong(1L)
+            fun nextFeedbackId(): Long = seq.getAndIncrement()
+        }
+    }
 }
 
 sealed class LiveBoxCommand {
@@ -89,11 +97,24 @@ object DictationBus {
     var lastLiveDirectSucceeded: Boolean = false
 
     /**
+     * Set true while an in-app screen (e.g. QuickScratchpadActivity) owns the active
+     * dictation session so VoiceFlowImeService does not swallow or misroute box commands.
+     */
+    @Volatile
+    var externalCaptureActive: Boolean = false
+
+    /**
      * Lock-free live mic amplitude (0f..1f) read directly by RadialOrbitView's 120Hz
      * Choreographer loop so audio chunks never spam StateFlow allocations on the UI thread.
      */
     @Volatile
     var liveAmplitude: Float = 0f
+
+    @Volatile
+    var micReceivingSignal: Boolean = false
+
+    @Volatile
+    var micSilenced: Boolean = false
 
     @Volatile
     var undoAvailableUntilUptimeMs: Long = 0L
@@ -121,11 +142,18 @@ object DictationBus {
         if (newState !is DictationState.Listening) {
             liveAmplitude = 0f
         }
+        if (newState !is DictationState.Listening && newState !is DictationState.Connecting) {
+            micReceivingSignal = false
+            micSilenced = false
+        }
         _state.value = newState
     }
 
-    fun showFeedback(message: String, isError: Boolean = false, durationMs: Long = if (isError) 2400L else 1200L) {
+    fun showFeedback(message: String, isError: Boolean = false, durationMs: Long = if (isError) 4500L else 1200L) {
         cancelPendingFeedbackClear()
+        micReceivingSignal = false
+        micSilenced = false
+        liveAmplitude = 0f
         _state.value = DictationState.Feedback(message, isError)
         val runnable = Runnable {
             feedbackClearRunnable = null

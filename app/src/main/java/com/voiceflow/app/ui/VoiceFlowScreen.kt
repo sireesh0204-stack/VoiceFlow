@@ -208,7 +208,9 @@ fun VoiceFlowScreen(
     onBackupGoogleDrive: () -> Unit = {},
     onRestoreGoogleDrive: () -> Unit = {},
     onExportBackupFile: () -> Unit = {},
-    onImportBackupFile: () -> Unit = {}
+    onImportBackupFile: () -> Unit = {},
+    onLinkLiveSyncFile: () -> Unit = {},
+    onSyncLiveFileNow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val config by app.settings.config.collectAsState()
@@ -1552,19 +1554,87 @@ fun VoiceFlowScreen(
                                 GlassHairlineDivider()
                                 Spacer(Modifier.height(10.dp))
 
-                                // Direct Google Drive Sync & Full Backup
+                                // Zero-Setup Google Drive Live File Sync & Backup (Works Immediately!)
+                                val hasLiveFile = config.liveSyncFileUri.isNotBlank()
+                                Text(
+                                    text = "Google Drive Sync & Backup (Works Immediately)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = if (hasLiveFile) {
+                                        val ago = if (config.lastDriveSyncEpochMs > 0L) " · ${formatRelativeTime(config.lastDriveSyncEpochMs)}" else ""
+                                        "Live file: ${config.liveSyncFileLabel.ifBlank { "VoiceFlow_Scratchpad.md" }}$ago"
+                                    } else {
+                                        "Pick Google Drive in Android's file saver to link a live VoiceFlow_Scratchpad.md — zero Google Cloud setup needed!"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = if (hasLiveFile) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CompactSmokedAction(
+                                        label = if (hasLiveFile) "Change File" else "Link Live Drive File",
+                                        isAccent = !hasLiveFile,
+                                        onClick = onLinkLiveSyncFile
+                                    )
+                                    if (hasLiveFile) {
+                                        CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncLiveFileNow)
+                                        CompactSmokedAction(
+                                            label = "Unlink",
+                                            onClick = {
+                                                app.settings.setLiveSyncFile("", "")
+                                                statusBanner = "Live sync file unlinked" to false
+                                            }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onExportBackupFile,
+                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                        border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Backup to Drive", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onImportBackupFile,
+                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                        border = BorderStroke(1.dp, VoiceFlowTokens.OutlineVariant),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Restore Backup", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.OnSurface)
+                                    }
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+                                GlassHairlineDivider()
+                                Spacer(Modifier.height(10.dp))
+
+                                // Direct Drive API (Optional 1-time Google Cloud Android OAuth ID)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Google Drive Sync & Backup",
+                                        text = "Direct Drive API (Optional OAuth)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = VoiceFlowTokens.SilverMuted
                                     )
                                     Text(
-                                        text = if (config.googleDriveConnected) "Connected" else "Not connected",
+                                        text = if (config.googleDriveConnected) "Connected" else "Not configured",
                                         fontSize = 10.sp,
                                         color = if (config.googleDriveConnected) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle
                                     )
@@ -1592,9 +1662,29 @@ fun VoiceFlowScreen(
                                 ) {
                                     if (!config.googleDriveConnected) {
                                         CompactSmokedAction(
-                                            label = "Connect Google Drive",
-                                            isAccent = true,
+                                            label = "Connect Drive API",
                                             onClick = onConnectGoogleDrive
+                                        )
+                                        CompactSmokedAction(
+                                            label = "Copy Package",
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(ClipData.newPlainText("Package", "dev.sireesh.voiceflow"))
+                                                statusBanner = "Copied package name" to false
+                                            }
+                                        )
+                                        CompactSmokedAction(
+                                            label = "Copy SHA-1",
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.setPrimaryClip(
+                                                    ClipData.newPlainText(
+                                                        "SHA-1",
+                                                        "84:AE:09:76:EB:C6:09:F0:44:62:00:8E:B9:2B:27:77:4A:74:DE:9C"
+                                                    )
+                                                )
+                                                statusBanner = "Copied SHA-1 fingerprint" to false
+                                            }
                                         )
                                     } else {
                                         CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncGoogleDriveNow)
@@ -1617,7 +1707,7 @@ fun VoiceFlowScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Auto-sync Scratchpad to Drive",
+                                            text = "Auto-sync Scratchpad to Drive API",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = VoiceFlowTokens.OnSurface
                                         )
@@ -1633,47 +1723,12 @@ fun VoiceFlowScreen(
                                         )
                                     }
                                 } else {
-                                    Spacer(Modifier.height(6.dp))
+                                    Spacer(Modifier.height(5.dp))
                                     Text(
-                                        text = "Uses minimal drive.file scope (1-time free Android OAuth ID in Google Cloud Console: package dev.sireesh.voiceflow · SHA-1 84:AE:09:76:EB:C6:09:F0:44:62:00:8E:B9:2B:27:77:4A:74:DE:9C).",
+                                        text = "Optional 1-time free Android OAuth ID in Google Cloud Console (drive.file scope) for silent background API sync.",
                                         fontSize = 10.sp,
                                         color = VoiceFlowTokens.SilverSubtle
                                     )
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                GlassHairlineDivider()
-                                Spacer(Modifier.height(10.dp))
-
-                                // Zero-Setup Backup File (works immediately with Google Drive Picker!)
-                                Text(
-                                    text = "Instant Backup File (Works with Drive Picker Now)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = VoiceFlowTokens.SilverMuted
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = onExportBackupFile,
-                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                        border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Export Backup", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
-                                    }
-                                    OutlinedButton(
-                                        onClick = onImportBackupFile,
-                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                        border = BorderStroke(1.dp, VoiceFlowTokens.OutlineVariant),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Import Backup", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.OnSurface)
-                                    }
                                 }
                             }
 

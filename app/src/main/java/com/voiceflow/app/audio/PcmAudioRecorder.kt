@@ -13,7 +13,9 @@ import java.util.concurrent.Executors
 
 /**
  * Streams 16 kHz, 16-bit little-endian mono PCM chunks (~100ms = 3,200 bytes)
- * directly from Android's VOICE_RECOGNITION audio path.
+ * directly from Android's VOICE_RECOGNITION audio path, automatically falling back
+ * to MediaRecorder.AudioSource.MIC if VOICE_RECOGNITION fails to initialize or
+ * emits ~1.5s of exact digital zeros (common on HyperOS / Android 15 with Bluetooth).
  *
  * All AudioRecord open/stop/release calls happen off the Main thread and are
  * strictly serialized via `prevJob?.join()`, so tapping stop returns in < 0.1ms
@@ -29,8 +31,9 @@ class PcmAudioRecorder {
     @SuppressLint("MissingPermission")
     fun start(
         scope: CoroutineScope,
-        onChunk: (pcmBytes: ByteArray, length: Int, amplitude: Float) -> Unit,
-        onError: (String) -> Unit
+        onChunk: (pcmBytes: ByteArray, length: Int, amplitude: Float, peakAbs: Int) -> Unit,
+        onError: (String) -> Unit,
+        onMicSilenced: (Boolean) -> Unit = {}
     ) {
         val previousJob = stopAndReturnJob() ?: lastRecordJob
 
@@ -50,21 +53,14 @@ class PcmAudioRecorder {
             }
 
             val bufferSize = maxOf(minBuf * 2, CHUNK_BYTES * 2)
-            val recorder = try {
-                AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    SAMPLE_RATE_HZ,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufferSize
-                )
-            } catch (e: Exception) {
-                onError("Could not open microphone: ${e.message}")
-                return@launch
+            var currentSource = MediaRecorder.AudioSource.VOICE_RECOGNITION
+            var recorder = openRecorder(currentSource, bufferSize)
+            if (recorder == null) {
+                currentSource = MediaRecorder.AudioSource.MIC
+                recorder = openRecorder(currentSource, bufferSize)
             }
 
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                recorder.release()
+            if (recorder == null) {
                 onError("Microphone not available (another app may be using it)")
                 return@launch
             }
@@ -76,13 +72,62 @@ class PcmAudioRecorder {
 
             audioRecord = recorder
             val chunk = ByteArray(CHUNK_BYTES)
+            var consecutiveZeroChunks = 0
+            var sawNonZeroAudio = false
+            var reportedSilenced = false
+
             try {
                 recorder.startRecording()
                 while (isActive) {
-                    val read = recorder.read(chunk, 0, chunk.size)
+                    val activeRec = recorder ?: break
+                    val read = activeRec.read(chunk, 0, chunk.size)
                     if (read > 0) {
+                        val peak = WavEncoder.calculatePeakAbs(chunk, read)
                         val amp = WavEncoder.calculateNormalizedRms(chunk, read)
-                        onChunk(chunk, read, amp)
+
+                        if (peak > 0) {
+                            sawNonZeroAudio = true
+                            consecutiveZeroChunks = 0
+                            if (reportedSilenced) {
+                                reportedSilenced = false
+                                onMicSilenced(false)
+                            }
+                        } else {
+                            consecutiveZeroChunks++
+                            if (!sawNonZeroAudio &&
+                                currentSource == MediaRecorder.AudioSource.VOICE_RECOGNITION &&
+                                consecutiveZeroChunks == FALLBACK_SILENCE_CHUNKS
+                            ) {
+                                val fallbackRec = openRecorder(MediaRecorder.AudioSource.MIC, bufferSize)
+                                currentSource = MediaRecorder.AudioSource.MIC
+                                if (fallbackRec != null && isActive) {
+                                    // Stop & release VOICE_RECOGNITION before switching to MIC
+                                    releaseRecorderQuietly(activeRec)
+                                    recorder = fallbackRec
+                                    audioRecord = fallbackRec
+                                    consecutiveZeroChunks = 0
+                                    try {
+                                        fallbackRec.startRecording()
+                                        continue
+                                    } catch (_: Exception) {
+                                        releaseRecorderQuietly(fallbackRec)
+                                        recorder = null
+                                        if (audioRecord === fallbackRec) audioRecord = null
+                                        if (isActive) {
+                                            onError("Microphone fallback failed (another app may be using it)")
+                                        }
+                                        break
+                                    }
+                                } else if (fallbackRec != null) {
+                                    releaseRecorderQuietly(fallbackRec)
+                                }
+                            } else if (consecutiveZeroChunks == SILENCED_WARNING_CHUNKS && !reportedSilenced) {
+                                reportedSilenced = true
+                                onMicSilenced(true)
+                            }
+                        }
+
+                        onChunk(chunk, read, amp, peak)
                     } else if (read < 0) {
                         if (isActive) {
                             onError("Audio read error ($read)")
@@ -95,19 +140,47 @@ class PcmAudioRecorder {
                     onError("Microphone error: ${e.message}")
                 }
             } finally {
-                if (audioRecord === recorder) {
-                    audioRecord = null
-                }
-                runCatching {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        recorder.stop()
+                val activeRec = recorder
+                if (activeRec != null) {
+                    if (audioRecord === activeRec) {
+                        audioRecord = null
                     }
+                    releaseRecorderQuietly(activeRec)
                 }
-                runCatching { recorder.release() }
             }
         }
         recordJob = newJob
         lastRecordJob = newJob
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRecorder(source: Int, bufferSize: Int): AudioRecord? {
+        return try {
+            val rec = AudioRecord(
+                source,
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferSize
+            )
+            if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                rec
+            } else {
+                runCatching { rec.release() }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun releaseRecorderQuietly(rec: AudioRecord) {
+        runCatching {
+            if (rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                rec.stop()
+            }
+        }
+        runCatching { rec.release() }
     }
 
     fun stop() {
@@ -137,6 +210,8 @@ class PcmAudioRecorder {
         const val SAMPLE_RATE_HZ = 16000
         // 100ms of 16 kHz * 2 bytes/sample = 3,200 bytes
         const val CHUNK_BYTES = 3200
+        private const val FALLBACK_SILENCE_CHUNKS = 15 // ~1.5s of exact digital zeros
+        private const val SILENCED_WARNING_CHUNKS = 20 // ~2.0s of exact digital zeros
 
         @Volatile
         private var lastRecordJob: Job? = null

@@ -87,4 +87,25 @@ object WavEncoder {
         // Map typical conversational speech RMS (~300..8500) smoothly into 0f..1f
         return ((rms - 180.0) / 5500.0).toFloat().coerceIn(0f, 1f)
     }
+
+    /**
+     * Returns the maximum absolute 16-bit signed PCM sample (0..32768) in the buffer.
+     * Useful for detecting OS-silenced microphones that return exact digital zeros.
+     */
+    fun calculatePeakAbs(pcmBytes: ByteArray, length: Int = pcmBytes.size): Int {
+        val sampleCount = length / 2
+        if (sampleCount <= 0) return 0
+        var maxAbs = 0
+        var i = 0
+        val limit = sampleCount * 2
+        while (i + 1 < limit) {
+            val low = pcmBytes[i].toInt() and 0xFF
+            val high = pcmBytes[i + 1].toInt()
+            val sample = (high shl 8) or low // Int in -32768..32767 (safe to negate)
+            val absSample = if (sample < 0) -sample else sample
+            if (absSample > maxAbs) maxAbs = absSample
+            i += 2
+        }
+        return maxAbs
+    }
 }

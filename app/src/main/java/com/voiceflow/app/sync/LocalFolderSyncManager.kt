@@ -47,6 +47,32 @@ object LocalFolderSyncManager {
         }
     }
 
+    /**
+     * Zero-setup live Markdown sync to a single linked file URI (works natively with Google Drive,
+     * OneDrive, or any local/Obsidian folder via Android's Storage Access Framework).
+     */
+    suspend fun syncScratchpadToLinkedFile(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val app = VoiceFlowApp.instance
+            val uriString = app.settings.current.liveSyncFileUri.trim()
+            if (uriString.isEmpty()) {
+                error("No live sync file linked.")
+            }
+            val fileUri = Uri.parse(uriString)
+            val markdown = VoiceFlowBackupSerializer.renderScratchpadMarkdown(app.scratchpad.notes.value)
+            val out = context.contentResolver.openOutputStream(fileUri, "wt")
+                ?: error("Cannot write to linked file. Please re-link it in Settings.")
+            out.use { stream ->
+                stream.write(markdown.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            }
+            val now = System.currentTimeMillis()
+            app.settings.setLastDriveSyncEpochMs(now)
+            val label = app.settings.current.liveSyncFileLabel.ifBlank { VoiceFlowBackupSerializer.SCRATCHPAD_MD_FILENAME }
+            "Synced ${app.scratchpad.notes.value.size} note(s) to $label"
+        }
+    }
+
     suspend fun exportBackupToUri(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val app = VoiceFlowApp.instance

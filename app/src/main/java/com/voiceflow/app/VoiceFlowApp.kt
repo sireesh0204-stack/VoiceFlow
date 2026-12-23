@@ -89,6 +89,9 @@ class VoiceFlowApp : Application() {
             if (cfg.localSyncFolderUri.isNotBlank()) {
                 LocalFolderSyncManager.syncScratchpadNow(this@VoiceFlowApp)
             }
+            if (cfg.liveSyncFileUri.isNotBlank()) {
+                LocalFolderSyncManager.syncScratchpadToLinkedFile(this@VoiceFlowApp)
+            }
             if (cfg.googleDriveConnected && cfg.googleDriveAutoSync) {
                 GoogleDriveSyncManager.silentSyncScratchpad(this@VoiceFlowApp)
             }
