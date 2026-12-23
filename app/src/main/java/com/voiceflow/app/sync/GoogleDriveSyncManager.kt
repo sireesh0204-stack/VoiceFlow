@@ -79,96 +79,12 @@ object GoogleDriveSyncManager {
                 app = app,
                 accessToken = accessToken,
                 folderId = folderId,
-                fileName = VoiceFlowBackupSerializer.NOTES_MD_FILENAME,
+                fileName = VoiceFlowBackupSerializer.SCRATCHPAD_MD_FILENAME,
                 mimeType = "text/markdown",
                 contentBytes = markdown.toByteArray(Charsets.UTF_8)
             )
             app.settings.setLastDriveSyncEpochMs(System.currentTimeMillis())
-            "Synced ${app.scratchpad.notes.value.size} note(s) to Drive"
-        }
-    }
-
-    suspend fun backupNotesToDrive(accessToken: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val app = VoiceFlowApp.instance
-            val notes = app.scratchpad.notes.value
-            val folderId = getOrCreateVoiceFlowFolder(app, accessToken)
-            val json = VoiceFlowBackupSerializer.serializeNotesBackupJson(notes)
-            upsertFileInFolder(
-                app = app,
-                accessToken = accessToken,
-                folderId = folderId,
-                fileName = VoiceFlowBackupSerializer.NOTES_BACKUP_JSON_FILENAME,
-                mimeType = "application/json",
-                contentBytes = json.toByteArray(Charsets.UTF_8)
-            )
-            val markdown = VoiceFlowBackupSerializer.renderScratchpadMarkdown(notes)
-            upsertFileInFolder(
-                app = app,
-                accessToken = accessToken,
-                folderId = folderId,
-                fileName = VoiceFlowBackupSerializer.NOTES_MD_FILENAME,
-                mimeType = "text/markdown",
-                contentBytes = markdown.toByteArray(Charsets.UTF_8)
-            )
-            val now = System.currentTimeMillis()
-            app.settings.setLastDriveSyncEpochMs(now)
-            app.settings.setLastDriveBackupEpochMs(now)
-            "Backed up ${notes.size} note(s) to Google Drive"
-        }
-    }
-
-    suspend fun restoreNotesFromDrive(accessToken: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val app = VoiceFlowApp.instance
-            val folderId = findFileId(
-                app = app,
-                accessToken = accessToken,
-                query = "name = '$DRIVE_FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false"
-            ) ?: error("No VoiceFlow backup folder found on Google Drive.")
-
-            val fileId = findFileId(
-                app = app,
-                accessToken = accessToken,
-                query = "name = '${VoiceFlowBackupSerializer.NOTES_BACKUP_JSON_FILENAME}' and '$folderId' in parents and trashed = false"
-            ) ?: findFileId(
-                app = app,
-                accessToken = accessToken,
-                query = "name = '${VoiceFlowBackupSerializer.NOTES_MD_FILENAME}' and '$folderId' in parents and trashed = false"
-            ) ?: findFileId(
-                app = app,
-                accessToken = accessToken,
-                query = "name = '${VoiceFlowBackupSerializer.FULL_BACKUP_JSON_FILENAME}' and '$folderId' in parents and trashed = false"
-            ) ?: error("No notes backup found in Drive/VoiceFlow.")
-
-            val downloadUrl = "$FILES_ENDPOINT/$fileId".toHttpUrl().newBuilder()
-                .addQueryParameter("alt", "media")
-                .build()
-            val req = Request.Builder()
-                .url(downloadUrl)
-                .header("Authorization", "Bearer $accessToken")
-                .get()
-                .build()
-
-            val raw = app.httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error("Drive download failed (HTTP ${resp.code}).")
-                }
-                body
-            }
-            val notes = VoiceFlowBackupSerializer.parseNotesBackupJson(raw).getOrThrow()
-            app.scratchpad.mergeNotes(notes)
-            "Restored ${notes.size} note(s) from Google Drive"
-        }
-    }
-
-    fun friendlyAuthError(err: Throwable): String {
-        val raw = err.message.orEmpty()
-        return if (raw.contains("10:") || raw.contains("DEVELOPER_ERROR", ignoreCase = true) || raw.trim() == "10") {
-            "Google Drive OAuth needs 1-time Google Cloud Android Client ID setup (Error 10)."
-        } else {
-            raw.ifBlank { "Google Drive sign-in failed." }
+            "Synced ${app.scratchpad.notes.value.size} note(s) to Google Drive"
         }
     }
 
