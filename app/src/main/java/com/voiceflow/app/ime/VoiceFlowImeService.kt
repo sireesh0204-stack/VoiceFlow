@@ -18,6 +18,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputMethodManager
@@ -48,11 +49,10 @@ import kotlin.math.roundToInt
  * 100% Bank-Safe & Play-Protect-Clean VoiceFlow Keyboard (`InputMethodService`).
  * Zero `AccessibilityService` permission required — works across every app and banking app.
  *
- * Includes:
- * - Our fluid grainy Google-aurora 3D voice pill (tap to stream live dictation directly via InputConnection).
- * - One-tap outline-free dark-glare buttons: Polish, Pro, Casual, Summarize, Clipboard.
- * - Inline scrollable Summary Card (1-line TL;DR + bullets + Copy / Pin / Insert).
- * - Inline scrollable Pinned Clipboard Vault with 1-tap Paste, Pin/Unpin, Delete & Clear.
+ * Layout:
+ * - Top bar: All 5 outline-free dark-glare action pills (Polish, Pro, Casual, Summarize, Clipboard).
+ * - Center: Tall scrollable smoked-glass live-transcript area (replaces center mic; auto-scrolls as you speak).
+ * - Bottom dock: [ABC] [Space]  [3D Aurora Mic Pill]  [⌫] [↵], padded cleanly above system nav bar.
  */
 class VoiceFlowImeService : InputMethodService() {
 
@@ -66,11 +66,14 @@ class VoiceFlowImeService : InputMethodService() {
     private var rootContainer: LinearLayout? = null
     private var statusTextView: TextView? = null
     private var undoButtonView: TextView? = null
+    private var transcriptScrollView: ScrollView? = null
+    private var liveTranscriptView: TextView? = null
     private var deckHost: FrameLayout? = null
     private var orbView: RadialOrbitView? = null
 
     private var currentDeck: DeckMode = DeckMode.VOICE
     private var lastUndoText: String? = null
+    private var lastTranscriptText: String = ""
     private var summaryLoading: Boolean = false
     private var summaryTitle: String = "Summary"
     private var summaryBody: String = ""
@@ -90,6 +93,13 @@ class VoiceFlowImeService : InputMethodService() {
             DictationBus.state.collect { state ->
                 orbView?.updateDictationState(state)
                 updateStatusBanner(state)
+                if (state is DictationState.Listening) {
+                    val preview = state.displayPreview.trim()
+                    if (preview.isNotEmpty()) {
+                        lastTranscriptText = preview
+                        updateTranscriptView(preview)
+                    }
+                }
             }
         }
         scope.launch {
@@ -145,58 +155,165 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onCreateInputView(): View {
+        val basePadH = dp(12f)
+        val basePadTop = dp(10f)
+        val minBottomPad = dp(14f)
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#090C14"))
-            setPadding(dp(12f), dp(8f), dp(12f), dp(12f))
+            setPadding(basePadH, basePadTop, basePadH, minBottomPad)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            setOnApplyWindowInsetsListener { v, insets ->
+                val navBottom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsetBottom
+                }
+                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, navBottom + dp(6f)))
+                insets
+            }
         }
         rootContainer = root
 
-        // Top Control Bar: [ABC Switch]  [Live Status]  [Undo] [⌫]
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        // 1. TOP BAR: All 5 Outline-Free Dark-Glare Action Pills (always visible across decks)
+        val actionScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8f) }
         }
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2f), dp(2f), dp(2f), dp(6f))
+        }
 
-        val switchBtn = makeUtilityPill("ABC ⌨", Color.parseColor("#CBD5E1")) {
+        val topPills = listOf(
+            Triple(
+                "Polish",
+                intArrayOf(Color.parseColor("#080D1A"), Color.parseColor("#1D4ED8"), Color.parseColor("#4285F4"), Color.parseColor("#1E3A8A"))
+            ) {
+                triggerToneAction(RefinementStyle.POLISH)
+            },
+            Triple(
+                "Pro",
+                intArrayOf(Color.parseColor("#0B081B"), Color.parseColor("#4F46E5"), Color.parseColor("#8B5CF6"), Color.parseColor("#312E81"))
+            ) {
+                triggerToneAction(RefinementStyle.PROFESSIONAL)
+            },
+            Triple(
+                "Casual",
+                intArrayOf(Color.parseColor("#06130C"), Color.parseColor("#15803D"), Color.parseColor("#34A853"), Color.parseColor("#14532D"))
+            ) {
+                triggerToneAction(RefinementStyle.CASUAL)
+            },
+            Triple(
+                "Summarize",
+                intArrayOf(Color.parseColor("#170F04"), Color.parseColor("#D97706"), Color.parseColor("#FBBC05"), Color.parseColor("#78350F"))
+            ) {
+                if (currentDeck == DeckMode.SUMMARY) {
+                    currentDeck = DeckMode.VOICE
+                    renderDeck()
+                } else {
+                    triggerSummarizeFromBox()
+                }
+            },
+            Triple(
+                "Clipboard",
+                intArrayOf(Color.parseColor("#19080A"), Color.parseColor("#DC2626"), Color.parseColor("#EA4335"), Color.parseColor("#7F1D1D"))
+            ) {
+                if (currentDeck == DeckMode.CLIPBOARD) {
+                    currentDeck = DeckMode.VOICE
+                    renderDeck()
+                } else {
+                    openClipboardDeck()
+                }
+            }
+        )
+
+        topPills.forEachIndexed { idx, (label, colors, onClick) ->
+            if (idx > 0) {
+                actionRow.addView(View(this), LinearLayout.LayoutParams(dp(7f), 1))
+            }
+            actionRow.addView(makeShadowGlarePill(label, colors, onClick))
+        }
+        actionScroll.addView(actionRow)
+        root.addView(actionScroll)
+
+        // 2. CENTER: Swappable Tall Deck Host (Live Transcript / Clipboard / Summary)
+        val host = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10f) }
+        }
+        deckHost = host
+        root.addView(host)
+
+        // 3. BOTTOM DOCK: [ABC] [Space]   [3D Aurora Mic Pill]   [⌫] [↵]
+        val bottomDock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val abcBtn = makeUtilityPill("ABC", Color.parseColor("#CBD5E1")) {
             switchBackToPreviousKeyboard()
         }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42f))
             setOnLongClickListener {
                 showKeyboardPicker()
                 true
             }
         }
-        topBar.addView(switchBtn)
+        bottomDock.addView(abcBtn)
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
 
-        val statusTv = TextView(this).apply {
-            text = defaultReadyLabel()
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(8f), 0, dp(8f), 0)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        statusTextView = statusTv
-        topBar.addView(statusTv)
-
-        val undoBtn = makeUtilityPill("Undo", Color.parseColor("#60A5FA")) {
-            performUndoRewrite()
+        val spaceBtn = makeUtilityPill("Space", Color.parseColor("#E2E8F0")) {
+            currentInputConnection?.commitText(" ", 1)
         }.apply {
-            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f)
         }
-        undoButtonView = undoBtn
-        topBar.addView(undoBtn)
-        topBar.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+        bottomDock.addView(spaceBtn)
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+
+        val orb = RadialOrbitView(this).apply {
+            setMode(RadialOrbitView.DisplayMode.COMPACT_ORB)
+            updateDictationState(DictationBus.state.value)
+            layoutParams = LinearLayout.LayoutParams(
+                this@VoiceFlowImeService.dp(100f),
+                this@VoiceFlowImeService.dp(56f)
+            )
+            setOnClickListener {
+                if (isPasswordField()) {
+                    DictationBus.showFeedback("Disabled on password fields", isError = true)
+                    return@setOnClickListener
+                }
+                if (currentDeck != DeckMode.VOICE) {
+                    currentDeck = DeckMode.VOICE
+                    renderDeck()
+                }
+                if (DictationBus.isSessionActive()) {
+                    DictationForegroundService.stopAndInsert(this@VoiceFlowImeService)
+                } else {
+                    lastTranscriptText = ""
+                    updateTranscriptView("")
+                    DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
+                }
+            }
+        }
+        orbView = orb
+        bottomDock.addView(orb)
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
 
         val backspaceBtn = makeUtilityPill("⌫", Color.parseColor("#F8FAFC")) {
             val ic = currentInputConnection ?: return@makeUtilityPill
@@ -207,24 +324,33 @@ class VoiceFlowImeService : InputMethodService() {
                 ic.deleteSurroundingText(1, 0)
             }
         }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 0.72f)
             setOnLongClickListener {
                 val ic = currentInputConnection ?: return@setOnLongClickListener true
                 ic.deleteSurroundingText(40, 0)
                 true
             }
         }
-        topBar.addView(backspaceBtn)
-        root.addView(topBar)
+        bottomDock.addView(backspaceBtn)
+        bottomDock.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
 
-        // Swappable Deck Host (Voice / Clipboard / Summary)
-        val host = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+        val enterBtn = makeUtilityPill("↵", Color.parseColor("#60A5FA")) {
+            val ic = currentInputConnection ?: return@makeUtilityPill
+            val info = currentInputEditorInfo
+            val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
+            if (actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED &&
+                (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0
+            ) {
+                ic.performEditorAction(actionId)
+            } else {
+                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(42f))
         }
-        deckHost = host
-        root.addView(host)
+        bottomDock.addView(enterBtn)
+        root.addView(bottomDock)
 
         renderDeck()
         return root
@@ -257,95 +383,52 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     private fun buildVoiceDeckView(): View {
-        val col = LinearLayout(this).apply {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16f).toFloat()
+                setColor(Color.parseColor("#101522"))
+            }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                dp(138f)
             )
         }
 
-        // Centerpiece: Our fluid grainy Google-aurora 3D pill
-        val orb = RadialOrbitView(this).apply {
-            setMode(RadialOrbitView.DisplayMode.COMPACT_ORB)
-            updateDictationState(DictationBus.state.value)
-            layoutParams = LinearLayout.LayoutParams(
-                this@VoiceFlowImeService.dp(116f),
-                this@VoiceFlowImeService.dp(76f)
-            ).apply {
-                topMargin = this@VoiceFlowImeService.dp(2f)
-                bottomMargin = this@VoiceFlowImeService.dp(6f)
-            }
-            setOnClickListener {
-                if (isPasswordField()) {
-                    DictationBus.showFeedback("Disabled on password fields", isError = true)
-                    return@setOnClickListener
-                }
-                if (DictationBus.isSessionActive()) {
-                    DictationForegroundService.stopAndInsert(this@VoiceFlowImeService)
-                } else {
-                    DictationForegroundService.startDictation(this@VoiceFlowImeService, RefinementStyle.NONE)
-                }
-            }
-        }
-        orbView = orb
-        col.addView(orb)
-
-        // 5 Outline-Free Dark-Glare Action Pills with Deep Shadows
-        val actionScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10f) }
-        }
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(2f), dp(4f), dp(2f), dp(6f))
-        }
-
-        val buttons = listOf(
-            Triple("Polish", intArrayOf(Color.parseColor("#080D1A"), Color.parseColor("#1D4ED8"), Color.parseColor("#4285F4"), Color.parseColor("#1E3A8A"))) {
-                triggerToneAction(RefinementStyle.POLISH)
-            },
-            Triple("Pro", intArrayOf(Color.parseColor("#0B081B"), Color.parseColor("#4F46E5"), Color.parseColor("#8B5CF6"), Color.parseColor("#312E81"))) {
-                triggerToneAction(RefinementStyle.PROFESSIONAL)
-            },
-            Triple("Casual", intArrayOf(Color.parseColor("#06130C"), Color.parseColor("#15803D"), Color.parseColor("#34A853"), Color.parseColor("#14532D"))) {
-                triggerToneAction(RefinementStyle.CASUAL)
-            },
-            Triple("Summarize", intArrayOf(Color.parseColor("#170F04"), Color.parseColor("#D97706"), Color.parseColor("#FBBC05"), Color.parseColor("#78350F"))) {
-                triggerSummarizeFromBox()
-            },
-            Triple("Clipboard", intArrayOf(Color.parseColor("#19080A"), Color.parseColor("#DC2626"), Color.parseColor("#EA4335"), Color.parseColor("#7F1D1D"))) {
-                openClipboardDeck()
-            }
-        )
-
-        buttons.forEachIndexed { idx, (label, colors, onClick) ->
-            if (idx > 0) {
-                actionRow.addView(View(this), LinearLayout.LayoutParams(dp(7f), 1))
-            }
-            actionRow.addView(makeShadowGlarePill(label, colors, onClick))
-        }
-        actionScroll.addView(actionRow)
-        col.addView(actionScroll)
-
-        // Bottom Utility Bar: [Copy]  [Space]  [Enter]  [⚙]
-        val bottomBar = LinearLayout(this).apply {
+        // Subtle header inside transcript box: status/model caption + Copy / Undo / Settings
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply { bottomMargin = dp(8f) }
         }
 
-        bottomBar.addView(
-            makeUtilityPill("Copy", Color.parseColor("#CBD5E1")) {
-                val txt = readSelectedOrAllFieldText()
+        val statusTv = TextView(this).apply {
+            text = defaultReadyLabel()
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        statusTextView = statusTv
+        header.addView(statusTv)
+
+        val undoBtn = makeTinyTagBtn("Undo", Color.parseColor("#60A5FA")) {
+            performUndoRewrite()
+        }.apply {
+            visibility = if (lastUndoText != null) View.VISIBLE else View.GONE
+        }
+        undoButtonView = undoBtn
+        header.addView(undoBtn)
+        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
+
+        header.addView(
+            makeTinyTagBtn("Copy", Color.parseColor("#CBD5E1")) {
+                val txt = lastTranscriptText.ifBlank { readSelectedOrAllFieldText() }
                 if (txt.isNotBlank()) {
                     copyToSystemClipboard(txt)
                     VoiceFlowApp.instance.clipboardVault.saveClip(txt, pinned = false, source = "Keyboard")
@@ -353,48 +436,62 @@ class VoiceFlowImeService : InputMethodService() {
                 }
             }
         )
-        bottomBar.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
+        header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
 
-        val spaceBtn = makeUtilityPill("Space", Color.parseColor("#E2E8F0")) {
-            currentInputConnection?.commitText(" ", 1)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(36f), 1f)
-        }
-        bottomBar.addView(spaceBtn)
-        bottomBar.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
-
-        bottomBar.addView(
-            makeUtilityPill("↵", Color.parseColor("#60A5FA")) {
-                val ic = currentInputConnection ?: return@makeUtilityPill
-                val info = currentInputEditorInfo
-                val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-                if (actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED &&
-                    (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) == 0
-                ) {
-                    ic.performEditorAction(actionId)
-                } else {
-                    ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-                    ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
-                }
-            }
-        )
-        bottomBar.addView(View(this), LinearLayout.LayoutParams(dp(6f), 1))
-
-        bottomBar.addView(
-            makeUtilityPill("⚙", Color.parseColor("#94A3B8")) {
+        header.addView(
+            makeTinyTagBtn("⚙", Color.parseColor("#94A3B8")) {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 runCatching { startActivity(intent) }
             }
         )
-        col.addView(bottomBar)
+        box.addView(header)
 
-        return col
+        // Scrollable live transcript text body (fills remaining center area)
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        transcriptScrollView = scroll
+
+        val transcriptTv = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setLineSpacing(dp(2f).toFloat(), 1.15f)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        liveTranscriptView = transcriptTv
+        scroll.addView(transcriptTv)
+        box.addView(scroll)
+
+        updateTranscriptView(lastTranscriptText)
+        updateStatusBanner(DictationBus.state.value)
+        return box
+    }
+
+    private fun updateTranscriptView(text: String) {
+        val tv = liveTranscriptView ?: return
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            tv.text = "Live transcription appears here..."
+            tv.setTextColor(Color.parseColor("#64748B"))
+        } else {
+            tv.text = clean
+            tv.setTextColor(Color.parseColor("#F8FAFC"))
+            transcriptScrollView?.post {
+                transcriptScrollView?.fullScroll(View.FOCUS_DOWN)
+            }
+        }
     }
 
     private fun openClipboardDeck() {
-        // Capture current system clipboard item if available
         runCatching {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
@@ -414,15 +511,19 @@ class VoiceFlowImeService : InputMethodService() {
         val clips = vault.clips.value
         val pinnedCount = clips.count { it.pinned }
 
-        val col = LinearLayout(this).apply {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16f).toFloat()
+                setColor(Color.parseColor("#101522"))
+            }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                dp(210f)
             )
         }
 
-        // Header Row
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -460,20 +561,20 @@ class VoiceFlowImeService : InputMethodService() {
             header.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
         }
         header.addView(
-            makeTinyTagBtn("Mic", Color.parseColor("#60A5FA")) {
+            makeTinyTagBtn("Back", Color.parseColor("#60A5FA")) {
                 currentDeck = DeckMode.VOICE
                 renderDeck()
             }
         )
-        col.addView(header)
+        box.addView(header)
 
         if (clips.isEmpty()) {
-            col.addView(
+            box.addView(
                 TextView(this).apply {
                     text = "No saved clips yet.\nCopy text or highlight text in any app → VoiceFlow → Pin Clip to save it here."
                     setTextColor(Color.parseColor("#94A3B8"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                    setPadding(dp(4f), dp(18f), dp(4f), dp(18f))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                    setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
                 }
             )
         } else {
@@ -481,7 +582,8 @@ class VoiceFlowImeService : InputMethodService() {
                 isVerticalScrollBarEnabled = true
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(190f)
+                    0,
+                    1f
                 )
             }
             val listCol = LinearLayout(this).apply {
@@ -491,9 +593,9 @@ class VoiceFlowImeService : InputMethodService() {
                 listCol.addView(buildClipItemCard(clip))
             }
             scroll.addView(listCol)
-            col.addView(scroll)
+            box.addView(scroll)
         }
-        return col
+        return box
     }
 
     private fun buildClipItemCard(clip: ClipboardClip): View {
@@ -503,7 +605,7 @@ class VoiceFlowImeService : InputMethodService() {
             setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
             background = GradientDrawable().apply {
                 cornerRadius = dp(10f).toFloat()
-                setColor(if (clip.pinned) Color.argb(65, 251, 188, 5) else Color.parseColor("#141926"))
+                setColor(if (clip.pinned) Color.argb(65, 251, 188, 5) else Color.parseColor("#182032"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -518,7 +620,7 @@ class VoiceFlowImeService : InputMethodService() {
             TextView(this).apply {
                 text = clip.text
                 setTextColor(Color.parseColor("#F8FAFC"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -563,11 +665,16 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     private fun buildSummaryDeckView(): View {
-        val col = LinearLayout(this).apply {
+        val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16f).toFloat()
+                setColor(Color.parseColor("#101522"))
+            }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                dp(185f)
             )
         }
 
@@ -594,13 +701,13 @@ class VoiceFlowImeService : InputMethodService() {
                 renderDeck()
             }
         )
-        col.addView(header)
+        box.addView(header)
 
         if (summaryLoading) {
             val loadRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
+                setPadding(dp(4f), dp(28f), dp(4f), dp(28f))
             }
             loadRow.addView(ProgressBar(this).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f))
@@ -611,12 +718,13 @@ class VoiceFlowImeService : InputMethodService() {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 setPadding(dp(10f), 0, 0, 0)
             })
-            col.addView(loadRow)
+            box.addView(loadRow)
         } else {
             val scroll = ScrollView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(140f)
+                    0,
+                    1f
                 )
             }
             scroll.addView(
@@ -624,10 +732,10 @@ class VoiceFlowImeService : InputMethodService() {
                     text = summaryBody
                     setTextColor(if (summaryIsError) Color.parseColor("#FCA5A5") else Color.parseColor("#F1F5F9"))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                    setLineSpacing(dp(2f).toFloat(), 1.1f)
+                    setLineSpacing(dp(2f).toFloat(), 1.12f)
                 }
             )
-            col.addView(scroll)
+            box.addView(scroll)
 
             if (!summaryIsError && summaryBody.isNotBlank()) {
                 val btnRow = LinearLayout(this).apply {
@@ -656,10 +764,10 @@ class VoiceFlowImeService : InputMethodService() {
                     currentDeck = DeckMode.VOICE
                     renderDeck()
                 })
-                col.addView(btnRow)
+                box.addView(btnRow)
             }
         }
-        return col
+        return box
     }
 
     // -------------------------------------------------------------------------
@@ -671,6 +779,10 @@ class VoiceFlowImeService : InputMethodService() {
             DictationBus.showFeedback("Disabled on password fields", isError = true)
             return
         }
+        if (currentDeck != DeckMode.VOICE) {
+            currentDeck = DeckMode.VOICE
+            renderDeck()
+        }
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.stopAndInsert(this, overrideStyle = style)
             return
@@ -681,6 +793,8 @@ class VoiceFlowImeService : InputMethodService() {
             undoButtonView?.visibility = View.VISIBLE
             DictationForegroundService.rewriteExisting(this, existing, style)
         } else {
+            lastTranscriptText = ""
+            updateTranscriptView("")
             DictationForegroundService.startDictation(this, style)
         }
     }
@@ -706,10 +820,14 @@ class VoiceFlowImeService : InputMethodService() {
                 DictationBus.lastLiveDirectSucceeded = true
             }
             is LiveBoxCommand.UpdateLiveText -> {
+                lastTranscriptText = cmd.text
+                updateTranscriptView(cmd.text)
                 ic.setComposingText(cmd.text, 1)
                 DictationBus.lastLiveDirectSucceeded = true
             }
             is LiveBoxCommand.CommitFinalText -> {
+                lastTranscriptText = cmd.text
+                updateTranscriptView(cmd.text)
                 if (cmd.replaceWholeField) {
                     val selected = ic.getSelectedText(0)?.toString()
                     if (!selected.isNullOrEmpty()) {
@@ -749,6 +867,8 @@ class VoiceFlowImeService : InputMethodService() {
         ic.performContextMenuAction(android.R.id.selectAll)
         ic.commitText(restore, 1)
         ic.endBatchEdit()
+        lastTranscriptText = restore
+        updateTranscriptView(restore)
         lastUndoText = null
         undoButtonView?.visibility = View.GONE
         DictationBus.showFeedback("Restored", isError = false, durationMs = 900L)
@@ -809,7 +929,7 @@ class VoiceFlowImeService : InputMethodService() {
                 tv.setTextColor(Color.parseColor("#60A5FA"))
             }
             is DictationState.Listening -> {
-                tv.text = state.displayPreview.ifBlank { "Listening..." }
+                tv.text = "Listening..."
                 tv.setTextColor(Color.parseColor("#4ADE80"))
             }
             is DictationState.Processing -> {
@@ -825,7 +945,7 @@ class VoiceFlowImeService : InputMethodService() {
 
     private fun defaultReadyLabel(): String {
         val model = VoiceFlowApp.instance.settings.current.activeVoiceModelId
-        return if (model.isBlank()) "Tap pill to speak" else "Tap to speak · $model"
+        return if (model.isBlank()) "Tap mic to dictate" else "Tap mic · $model"
     }
 
     private fun makeShadowGlarePill(text: String, colors: IntArray, onClick: () -> Unit): TextView {
@@ -851,12 +971,12 @@ class VoiceFlowImeService : InputMethodService() {
         return TextView(this).apply {
             text = label
             setTextColor(tint)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
             background = GradientDrawable().apply {
-                cornerRadius = dp(12f).toFloat()
+                cornerRadius = dp(13f).toFloat()
                 setColor(Color.parseColor("#141926"))
             }
             setOnClickListener { onClick() }

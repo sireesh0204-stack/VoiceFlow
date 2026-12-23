@@ -1,6 +1,6 @@
 # VoiceFlow
 
-A free, privacy-first Android alternative to Wispr Flow for floating voice dictation and 5-tone phrase rewriting. Run it **100% offline at ₹0 cost using local on-device models**, or bring your own paid frontier model API keys with **zero developer servers, zero middlemen, zero analytics, and zero data collection**.
+A free, privacy-first, **zero-Accessibility** Android alternative to Wispr Flow for live voice dictation, tone rewriting, full-article summarization, and pinned clipboard management. Run it **100% offline at ₹0 cost using local on-device models**, or bring your own paid frontier model API keys with **zero developer servers, zero middlemen, zero analytics, and zero data collection**.
 
 ---
 
@@ -18,8 +18,8 @@ A free, privacy-first Android alternative to Wispr Flow for floating voice dicta
 
 ## Features
 
-- **Floating Edge Pill**: Docked beside your screen edge with a fluid grainy Google-color aurora animation, 50% compact center emblem, and stable keyboard anchoring.
-- **Tap to Dictate / Long-Hold for 5 Tones**: Polish, Professional, Casual, Compact, and Elaborate radial orbit menu.
+- **Zero-Accessibility Voice Keyboard (`InputMethodService`)**: Fluid grainy Google-aurora 3D mic pill docked at the bottom center, large scrollable live-transcript preview in the center, and all 5 dark-glare action pills across the top bar (**Polish**, **Pro**, **Casual**, **Summarize**, **Clipboard**).
+- **Native Selection Menu & Full-Article Share Sheet**: Highlight text in any app → tap **VoiceFlow** (`ACTION_PROCESS_TEXT`), or **Share** any browser/Reddit/Medium/Substack article → **Summarize with VoiceFlow** (`ACTION_SEND`) for a 1-line TL;DR + bullet points (including scrolled-off text).
 - **Expandable Providers in the Models Tab**:
   - **Live Transcribe Providers**: Google AI Studio, OpenAI, Groq, Mistral, NVIDIA NIM, Local (On-Device), plus Custom OpenAI-compatible endpoints.
   - **Phrase Rewrite & 5-Tone Providers**: Reuses your voice provider by default, or check **"Use a different provider for Rewrite"** to pick a separate provider (including **Anthropic** and **OpenRouter**) with its own encrypted API key.
