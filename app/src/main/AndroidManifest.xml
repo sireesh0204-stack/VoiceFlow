@@ -32,17 +32,36 @@
             </intent-filter>
         </activity>
 
+        <!-- Zero-Accessibility text-selection menu ("VoiceFlow") & Share Sheet ("Summarize with VoiceFlow") -->
+        <activity
+            android:name=".ui.VoiceFlowActionActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@style/Theme.VoiceFlow.Sheet">
+            <intent-filter android:label="VoiceFlow">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter android:label="Summarize with VoiceFlow">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!-- Bank-safe VoiceFlow Voice Keyboard (zero AccessibilityService required) -->
         <service
-            android:name=".accessibility.VoiceFlowAccessibilityService"
-            android:exported="false"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            android:name=".ime.VoiceFlowImeService"
+            android:exported="true"
+            android:label="VoiceFlow Voice Keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD">
             <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
+                <action android:name="android.view.InputMethod" />
             </intent-filter>
             <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
+                android:name="android.view.im"
+                android:resource="@xml/voiceflow_ime" />
         </service>
 
         <service

@@ -1,7 +1,6 @@
 package com.voiceflow.app.ui
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,7 +10,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
-import android.view.accessibility.AccessibilityManager
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,17 +28,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.voiceflow.app.VoiceFlowApp
-import com.voiceflow.app.accessibility.VoiceFlowAccessibilityService
-import com.voiceflow.app.service.DictationBus
 
 data class PermissionStatusSnapshot(
     val hasMicrophone: Boolean = false,
-    val hasAccessibility: Boolean = false,
+    val hasImeEnabled: Boolean = false,
     val hasNotifications: Boolean = true,
     val isIgnoringBatteryOptimizations: Boolean = false
 ) {
     val allCoreGranted: Boolean
-        get() = hasMicrophone && hasAccessibility
+        get() = hasMicrophone && hasImeEnabled
 }
 
 class MainActivity : ComponentActivity() {
@@ -86,7 +83,11 @@ class MainActivity : ComponentActivity() {
                         app = VoiceFlowApp.instance,
                         permissions = permissionSnapshot,
                         onRequestMic = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                        onRequestAccessibility = { openAccessibilitySettings() },
+                        onRequestKeyboard = { openInputMethodSettings() },
+                        onSwitchKeyboard = {
+                            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                            imm?.showInputMethodPicker()
+                        },
                         onRequestNotifications = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -141,26 +142,19 @@ class MainActivity : ComponentActivity() {
 
         permissionSnapshot = PermissionStatusSnapshot(
             hasMicrophone = hasMic,
-            hasAccessibility = isAccessibilityServiceEnabled(),
+            hasImeEnabled = isVoiceFlowImeEnabled(),
             hasNotifications = hasNotifications,
             isIgnoringBatteryOptimizations = ignoringBattery
         )
     }
 
-    private fun isAccessibilityServiceEnabled(): Boolean {
-        if (DictationBus.accessibilityConnected.value) return true
-        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
-        val enabled = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-        val targetClass = VoiceFlowAccessibilityService::class.java.name
-        return enabled.any { info ->
-            info.resolveInfo?.serviceInfo?.let { si ->
-                si.packageName == packageName && si.name == targetClass
-            } == true
-        }
+    private fun isVoiceFlowImeEnabled(): Boolean {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return false
+        return imm.enabledInputMethodList.any { it.packageName == packageName }
     }
 
-    private fun openAccessibilitySettings() {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    private fun openInputMethodSettings() {
+        val intent = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
         runCatching { startActivity(intent) }
     }
 

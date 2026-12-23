@@ -20,12 +20,13 @@ Only if you choose a cloud provider (such as Google AI Studio, OpenAI, Anthropic
 - VoiceFlow blocks cleartext `http://` requests to remote endpoints and does not follow HTTP redirects.
 - Those requests are governed by the privacy policy of the AI provider whose API key you chose to enter.
 
-## 4. AccessibilityService API Disclosure
-VoiceFlow uses Android's `AccessibilityService` API (`VoiceFlowAccessibilityService`) solely to:
-1. Detect when the soft keyboard or an editable text field is active so the floating VoiceFlow pill can appear above the keyboard.
-2. Insert or refine **user-initiated** dictated text at the cursor in the active text field.
+## 4. Zero AccessibilityService & Native Android Hooks
+VoiceFlow **does NOT request `BIND_ACCESSIBILITY_SERVICE`** and does NOT draw overlays on top of other apps. Instead, it uses only user-initiated standard Android APIs:
+1. **VoiceFlow Voice Keyboard (`InputMethodService`)** — active only when you explicitly switch to it, inserting dictated/rewritten text via `InputConnection` and strictly skipping password fields.
+2. **Text Selection Menu (`ACTION_PROCESS_TEXT`)** — processes only the text you explicitly highlight and send to VoiceFlow.
+3. **Share Sheet (`ACTION_SEND`)** — summarizes only the URL or text you explicitly share to VoiceFlow (fetching public HTTPS URLs directly from your device).
 
-VoiceFlow **never** reads or transmits screen contents in the background, **never** logs keystrokes, and strictly **skips password fields** and its own API key input field.
+VoiceFlow **never** reads screen contents in the background, **never** logs keystrokes, and is safe to use alongside banking and UPI apps.
 
 ## 5. Microphone & Clipboard
 - The **Microphone** (`RECORD_AUDIO`) is used only during an active foreground dictation session started by your tap, and stops immediately when you tap stop.

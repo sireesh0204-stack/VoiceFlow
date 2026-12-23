@@ -188,7 +188,8 @@ fun VoiceFlowScreen(
     app: VoiceFlowApp,
     permissions: PermissionStatusSnapshot,
     onRequestMic: () -> Unit,
-    onRequestAccessibility: () -> Unit,
+    onRequestKeyboard: () -> Unit,
+    onSwitchKeyboard: () -> Unit = {},
     onRequestNotifications: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit
 ) {
@@ -1097,7 +1098,7 @@ fun VoiceFlowScreen(
                             val totalPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 4 else 3
                             val grantedPerms = listOfNotNull(
                                 permissions.hasMicrophone,
-                                permissions.hasAccessibility,
+                                permissions.hasImeEnabled,
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions.hasNotifications else null,
                                 permissions.isIgnoringBatteryOptimizations
                             ).count { it }
@@ -1126,7 +1127,19 @@ fun VoiceFlowScreen(
 
                                 PermissionRow("Microphone", permissions.hasMicrophone, "Grant", onRequestMic)
                                 GlassHairlineDivider()
-                                PermissionRow("Accessibility Service", permissions.hasAccessibility, "Enable", onRequestAccessibility)
+                                PermissionRow("VoiceFlow Keyboard", permissions.hasImeEnabled, "Enable", onRequestKeyboard)
+                                if (permissions.hasImeEnabled) {
+                                    Spacer(Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = onSwitchKeyboard,
+                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                        border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Switch Keyboard Now", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
+                                    }
+                                }
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     GlassHairlineDivider()
                                     PermissionRow("Notifications", permissions.hasNotifications, "Allow", onRequestNotifications)
@@ -1144,7 +1157,7 @@ fun VoiceFlowScreen(
                                         .padding(10.dp)
                                 ) {
                                     Text(
-                                        text = "Tip: Dragging the pill to × hides it only for the current typing session (it returns automatically on your next text box or app). Pin the \"VoiceFlow\" Quick Settings tile to pause/resume globally. On HyperOS, enable \"Allow restricted settings\" in App info if Accessibility is grayed out.",
+                                        text = "100% Bank-Safe · Zero Accessibility: Tap Android's keyboard switch icon for VoiceFlow Keyboard (live dictation, tones & pinned clipboard). Highlight text anywhere → tap \"VoiceFlow\" in the popup menu. Share any browser/Reddit/Medium article → \"Summarize with VoiceFlow\" for a full-article TL;DR + bullets.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = VoiceFlowTokens.SilverMuted
                                     )
@@ -1721,8 +1734,8 @@ private fun ActiveModelGlanceCard(
 @Composable
 private fun GestureLegendGrid() {
     val rows = listOf(
-        Pair(Icons.Rounded.TouchApp to "Tap · Dictate", Icons.Rounded.PanToolAlt to "Hold · Orbit"),
-        Pair(Icons.AutoMirrored.Rounded.Undo to "2× Tap · Undo 6s", Icons.Rounded.Timelapse to "Select · Copy/Sum")
+        Pair(Icons.Rounded.TouchApp to "⌨ Switch · Voice", Icons.Rounded.PanToolAlt to "Select · VoiceFlow"),
+        Pair(Icons.AutoMirrored.Rounded.Undo to "Share · Full Summary", Icons.Rounded.Timelapse to "Clips · Pinned Vault")
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { (left, right) ->
@@ -1813,7 +1826,7 @@ private fun SetupAlertCard(
         }
         Text(
             text = buildString {
-                if (!permissionsReady) append("Enable Accessibility & Mic permissions")
+                if (!permissionsReady) append("Enable Keyboard & Mic permissions")
                 if (!permissionsReady && !apiKeyReady) append(" · ")
                 if (!apiKeyReady) append("Save your API key")
             },

@@ -50,27 +50,25 @@ A free, privacy-first Android alternative to Wispr Flow for floating voice dicta
 
 ---
 
-## Installing on Android
+## Installing on Android (Direct APK — Zero Accessibility, 100% Bank-Safe)
 
-> **Why not tap the APK directly from Downloads?**
-> Because VoiceFlow uses Android's `AccessibilityService` to type dictated text into any app's text box, Google Play Protect's **Enhanced Fraud Protection** blocks direct sideloading of Accessibility APKs from browsers/Downloads on Android 13+. Use **Shizuku** (no PC needed) or **USB ADB** instead.
+VoiceFlow uses **zero `AccessibilityService` permissions** — it runs via official Android APIs:
+1. **VoiceFlow Voice Keyboard (`InputMethodService`)** — tap Android's keyboard switch icon to dictate, rewrite (`Polish`, `Pro`, `Casual`), summarize, or paste from your scrollable pinned Clipboard Vault in any app.
+2. **Text Selection Menu (`ACTION_PROCESS_TEXT`)** — highlight text anywhere and tap **VoiceFlow** right inside Android's Copy/Paste popup.
+3. **Share Sheet (`ACTION_SEND`)** — tap **Share → Summarize with VoiceFlow** in Chrome / Brave / Edge / Firefox / Reddit / Medium to fetch and summarize the full article (including scrolled-off text).
 
-### Option 1: Install Directly on Phone via Shizuku (Recommended — No PC Required)
+Because there is no `AccessibilityService`, **VoiceFlow installs directly from Downloads on Android** (no Play Protect Enhanced Fraud Protection block, no ADB, no Shizuku) and **works cleanly alongside banking and UPI apps**.
 
-Installing through **Shizuku** uses Android's Wireless Debugging (`shell` UID) — the exact same trusted path as `adb install` — so Play Protect won't block it and Android's "Restricted setting" lock for Accessibility is avoided cleanly.
-
-1. Install **Shizuku** (from Play Store or [GitHub](https://github.com/RikkaApps/Shizuku/releases)) and a Shizuku-compatible installer such as **Install with Options** or **InstallerX**.
-2. Enable **Developer options** on your phone (*Settings → About phone → tap Build number / OS version 7 times*).
-3. Inside **Developer options**, enable **Wireless debugging** (on Xiaomi/HyperOS, also keep **USB debugging (Security settings)** / **Install via USB** enabled).
-4. Open **Shizuku → Pairing**, pair once using the Wireless Debugging pairing code, then tap **Start**.
-5. Download the latest `VoiceFlow-*.apk` from [GitHub Releases](https://github.com/sireesh0204-stack/VoiceFlow/releases).
-6. Open the APK with **Install with Options** (or **InstallerX**) and tap **Install**.
-7. Open **VoiceFlow**, grant **Microphone** and **Accessibility** permissions, and either download a **Local (On-Device)** model or enter your own provider API key in the **Models** tab.
+### Option 1: Direct APK Download (Recommended)
+1. Download the latest `VoiceFlow-*.apk` from [GitHub Releases](https://github.com/sireesh0204-stack/VoiceFlow/releases).
+2. Tap the downloaded APK and install it directly.
+3. Open **VoiceFlow**, grant **Microphone** permission, and enable **VoiceFlow Voice Keyboard** in Android keyboard settings.
+4. Download a **Local (On-Device)** model or enter your own API key in the **Models** tab.
 
 ### Option 2: Install via PC (USB ADB)
 
 ```bash
-adb install -r VoiceFlow-v1.0.3.apk
+adb install -r VoiceFlow-v1.0.5.apk
 ```
 
 ---

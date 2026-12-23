@@ -18,6 +18,7 @@ import com.voiceflow.app.live.LiveServerEvent
 import com.voiceflow.app.local.LocalLlmRewriteEngine
 import com.voiceflow.app.provider.ArticleTextExtractor
 import com.voiceflow.app.provider.PhraseRewriteService
+import com.voiceflow.app.ui.VoiceFlowActionActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -252,5 +253,19 @@ class PricingAndUsageStatsTest {
         assertFalse(cleaned.contains("Copyright 2026"))
         assertTrue(InputScopeTracker.isKnownReadingOrBrowserPackage("com.reddit.frontpage"))
         assertTrue(InputScopeTracker.isKnownReadingOrBrowserPackage("com.medium.reader"))
+    }
+
+    @Test
+    fun actionActivityExtractsSharedHttpsUrl() {
+        assertEquals(
+            "https://medium.com/post-1",
+            VoiceFlowActionActivity.extractSharedHttpsUrl("Check this out https://medium.com/post-1.")
+        )
+        assertEquals(
+            "https://www.reddit.com/r/android/comments/abc123",
+            VoiceFlowActionActivity.extractSharedHttpsUrl("https://www.reddit.com/r/android/comments/abc123")
+        )
+        assertNull(VoiceFlowActionActivity.extractSharedHttpsUrl("Just plain text with no link"))
+        assertNull(VoiceFlowActionActivity.extractSharedHttpsUrl("http://insecure.example.com/a"))
     }
 }
