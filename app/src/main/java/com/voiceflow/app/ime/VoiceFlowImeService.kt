@@ -579,6 +579,10 @@ class VoiceFlowImeService : InputMethodService() {
                     colors = if (isActive) spec.activeColors else spec.colors,
                     isActive = isActive,
                     onClick = spec.onClick
+                ),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
         }
@@ -772,8 +776,6 @@ class VoiceFlowImeService : InputMethodService() {
             return
         }
         val source = readSelectedOrAllFieldText()
-            .ifBlank { lastTranscriptText.trim() }
-            .ifBlank { readSystemClipboardText() }
         tonesSourceText = source
         tonesError = null
         tonesResults.clear()
@@ -926,7 +928,7 @@ class VoiceFlowImeService : InputMethodService() {
         if (tonesSourceText.isBlank()) {
             box.addView(
                 TextView(this).apply {
-                    text = "Type, highlight, or dictate text first, then tap Tones to compare Polish, Professional, Compact, Elaborate & Casual side by side."
+                    text = "Type, select, or dictate text in the text box first, then tap Tones to compare Polish, Professional, Compact, Elaborate & Casual."
                     setTextColor(palette.secondaryTextColor)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                     setPadding(dp(4f), dp(22f), dp(4f), dp(22f))
@@ -1017,9 +1019,15 @@ class VoiceFlowImeService : InputMethodService() {
                 }
             })
             cardHeader.addView(View(this), LinearLayout.LayoutParams(dp(5f), 1))
-            cardHeader.addView(makeTinyTagBtn(if (style in tonesRecreating) "..." else "↻ Recreate", palette.accentTextColor) {
-                recreateTone(style)
-            })
+            cardHeader.addView(
+                makeTinyTagBtn(if (style in tonesRecreating) "…" else "↻", palette.accentTextColor) {
+                    recreateTone(style)
+                }.apply {
+                    contentDescription = "Recreate ${style.label}"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    setPadding(dp(9f), dp(3.5f), dp(9f), dp(3.5f))
+                }
+            )
             card.addView(cardHeader)
 
             if (isUpdating && value.isNullOrBlank()) {
@@ -2218,6 +2226,10 @@ class VoiceFlowImeService : InputMethodService() {
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             setPadding(dp(15f), dp(9.5f), dp(15f), dp(if (isActive) 6f else 9.5f))
             elevation = dp(if (isActive) 7f else 5f).toFloat()
             background = GradientDrawable(
@@ -2231,10 +2243,15 @@ class VoiceFlowImeService : InputMethodService() {
         wrapper.addView(
             TextView(this).apply {
                 this.text = text
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
                 setTextColor(if (isActive) Color.WHITE else Color.parseColor("#DCE3EE"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 gravity = Gravity.CENTER
+                isSingleLine = true
                 maxLines = 1
             }
         )
