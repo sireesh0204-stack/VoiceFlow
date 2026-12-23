@@ -59,6 +59,38 @@ enum class KeyboardHeightMode(
     TALL("Tall", 255f, "Extra tall")
 }
 
+enum class KeyboardPillId(val label: String) {
+    TONES("Tones"),
+    FIX("Fix"),
+    SUMMARIZE("Summarize"),
+    CLIPBOARD("Clipboard"),
+    SNIPPETS("Snippets"),
+    REPLY("Reply"),
+    TRANSLATE("Translate"),
+    SCRATCHPAD("Scratchpad");
+
+    companion object {
+        val DEFAULT_ORDER: List<KeyboardPillId> = entries.toList()
+
+        fun normalizeOrder(raw: List<KeyboardPillId>): List<KeyboardPillId> {
+            val unique = raw.distinct()
+            val missing = DEFAULT_ORDER.filterNot { it in unique }
+            return unique + missing
+        }
+
+        fun move(order: List<KeyboardPillId>, fromIndex: Int, toIndex: Int): List<KeyboardPillId> {
+            val normalized = normalizeOrder(order)
+            if (fromIndex !in normalized.indices || toIndex !in normalized.indices || fromIndex == toIndex) {
+                return normalized
+            }
+            val mutable = normalized.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            return mutable
+        }
+    }
+}
+
 /**
  * The 5 radial orbiting refinement styles triggered by long-holding the floating mic button,
  * plus NONE for default dictation with standard phrase correction.

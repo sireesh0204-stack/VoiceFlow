@@ -15,8 +15,11 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
@@ -33,6 +36,7 @@ import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.ClipboardClip
 import com.voiceflow.app.data.KeyboardHeightMode
+import com.voiceflow.app.data.KeyboardPillId
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.SavedSnippet
 import com.voiceflow.app.data.ScratchpadNote
@@ -51,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -91,6 +96,7 @@ class VoiceFlowImeService : InputMethodService() {
     )
 
     private data class TopPillSpec(
+        val id: KeyboardPillId,
         val label: String,
         val activeDeck: DeckMode?,
         val colors: IntArray,
@@ -102,7 +108,10 @@ class VoiceFlowImeService : InputMethodService() {
     private var rootFrame: FrameLayout? = null
     private var auroraBackdropView: KeyboardAuroraBackdropView? = null
     private var rootContainer: LinearLayout? = null
+    private var actionScrollView: HorizontalScrollView? = null
     private var topBarRow: LinearLayout? = null
+    private var currentPillOrder: MutableList<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER.toMutableList()
+    private var isDraggingPill: Boolean = false
     private var statusTextView: TextView? = null
     private var undoButtonView: TextView? = null
     private var transcriptScrollView: ScrollView? = null
@@ -202,6 +211,7 @@ class VoiceFlowImeService : InputMethodService() {
         currentTheme = cfg.appThemeMode
         currentHeightMode = cfg.keyboardHeightMode
         translateTargetLang = cfg.translateTargetLanguage
+        currentPillOrder = KeyboardPillId.normalizeOrder(cfg.topBarPillOrder).toMutableList()
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
@@ -210,14 +220,19 @@ class VoiceFlowImeService : InputMethodService() {
             VoiceFlowApp.instance.settings.config.collect { latest ->
                 val themeChanged = latest.appThemeMode != currentTheme
                 val heightChanged = latest.keyboardHeightMode != currentHeightMode
+                val orderChanged = !isDraggingPill &&
+                    KeyboardPillId.normalizeOrder(latest.topBarPillOrder) != currentPillOrder
                 currentTheme = latest.appThemeMode
                 currentHeightMode = latest.keyboardHeightMode
                 translateTargetLang = latest.translateTargetLanguage
-                if (themeChanged || heightChanged) {
+                if (orderChanged) {
+                    currentPillOrder = KeyboardPillId.normalizeOrder(latest.topBarPillOrder).toMutableList()
+                }
+                if (themeChanged || heightChanged || orderChanged) {
                     applyRootTheme()
-                    rebuildTopBar()
+                    if (!isDraggingPill) rebuildTopBar()
                     applyUtilityTheme()
-                    renderDeck()
+                    if (themeChanged || heightChanged) renderDeck()
                 }
             }
         }
@@ -300,6 +315,8 @@ class VoiceFlowImeService : InputMethodService() {
         currentTheme = cfg.appThemeMode
         currentHeightMode = cfg.keyboardHeightMode
         translateTargetLang = cfg.translateTargetLanguage
+        currentPillOrder = KeyboardPillId.normalizeOrder(cfg.topBarPillOrder).toMutableList()
+        isDraggingPill = false
         utilityViews.clear()
 
         val basePadH = dp(14f)
@@ -352,18 +369,23 @@ class VoiceFlowImeService : InputMethodService() {
         outerFrame.addView(root)
         applyRootTheme()
 
-        // 1. TOP BAR: Horizontally scrollable 8 muted, slightly dull, outline-free, roomy pills
+        // 1. TOP BAR: Horizontally scrollable 8 muted, slightly dull, outline-free, roomy pills (long-hold drag to reorder)
         val actionScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10f) }
         }
+        actionScrollView = actionScroll
         val actionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2f), dp(2f), dp(4f), dp(6f))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(2f), dp(4f), dp(4f), dp(8f))
         }
         topBarRow = actionRow
         actionScroll.addView(actionRow)
@@ -527,20 +549,23 @@ class VoiceFlowImeService : InputMethodService() {
         val row = topBarRow ?: return
         row.removeAllViews()
 
-        val specs = listOf(
-            TopPillSpec(
+        val specsById = mapOf(
+            KeyboardPillId.TONES to TopPillSpec(
+                id = KeyboardPillId.TONES,
                 label = "Tones",
                 activeDeck = DeckMode.TONES,
                 colors = intArrayOf(Color.parseColor("#151D2B"), Color.parseColor("#253650"), Color.parseColor("#304666")),
                 activeColors = intArrayOf(Color.parseColor("#1E2C42"), Color.parseColor("#334B6F"), Color.parseColor("#42618E"))
             ) { toggleOrOpenTonesDeck() },
-            TopPillSpec(
+            KeyboardPillId.FIX to TopPillSpec(
+                id = KeyboardPillId.FIX,
                 label = "Fix",
                 activeDeck = null,
                 colors = intArrayOf(Color.parseColor("#121E22"), Color.parseColor("#1F3940"), Color.parseColor("#294B54")),
                 activeColors = intArrayOf(Color.parseColor("#182A30"), Color.parseColor("#2A4D57"), Color.parseColor("#376370"))
             ) { triggerQuickFix() },
-            TopPillSpec(
+            KeyboardPillId.SUMMARIZE to TopPillSpec(
+                id = KeyboardPillId.SUMMARIZE,
                 label = "Summarize",
                 activeDeck = DeckMode.SUMMARY,
                 colors = intArrayOf(Color.parseColor("#201A11"), Color.parseColor("#433620"), Color.parseColor("#564628")),
@@ -552,7 +577,8 @@ class VoiceFlowImeService : InputMethodService() {
                     triggerSummarizeFromBox()
                 }
             },
-            TopPillSpec(
+            KeyboardPillId.CLIPBOARD to TopPillSpec(
+                id = KeyboardPillId.CLIPBOARD,
                 label = "Clipboard",
                 activeDeck = DeckMode.CLIPBOARD,
                 colors = intArrayOf(Color.parseColor("#211517"), Color.parseColor("#45292E"), Color.parseColor("#58343B")),
@@ -564,7 +590,8 @@ class VoiceFlowImeService : InputMethodService() {
                     openClipboardDeck()
                 }
             },
-            TopPillSpec(
+            KeyboardPillId.SNIPPETS to TopPillSpec(
+                id = KeyboardPillId.SNIPPETS,
                 label = "Snippets",
                 activeDeck = DeckMode.SNIPPETS,
                 colors = intArrayOf(Color.parseColor("#131F19"), Color.parseColor("#233C30"), Color.parseColor("#2E4E3E")),
@@ -572,7 +599,8 @@ class VoiceFlowImeService : InputMethodService() {
             ) {
                 switchDeck(if (currentDeck == DeckMode.SNIPPETS) DeckMode.VOICE else DeckMode.SNIPPETS)
             },
-            TopPillSpec(
+            KeyboardPillId.REPLY to TopPillSpec(
+                id = KeyboardPillId.REPLY,
                 label = "Reply",
                 activeDeck = DeckMode.REPLY,
                 colors = intArrayOf(Color.parseColor("#1B1726"), Color.parseColor("#342C49"), Color.parseColor("#443A5E")),
@@ -584,7 +612,8 @@ class VoiceFlowImeService : InputMethodService() {
                     openReplyDeck()
                 }
             },
-            TopPillSpec(
+            KeyboardPillId.TRANSLATE to TopPillSpec(
+                id = KeyboardPillId.TRANSLATE,
                 label = "Translate",
                 activeDeck = DeckMode.TRANSLATE,
                 colors = intArrayOf(Color.parseColor("#121C24"), Color.parseColor("#223846"), Color.parseColor("#2D4859")),
@@ -596,7 +625,8 @@ class VoiceFlowImeService : InputMethodService() {
                     openTranslateDeck()
                 }
             },
-            TopPillSpec(
+            KeyboardPillId.SCRATCHPAD to TopPillSpec(
+                id = KeyboardPillId.SCRATCHPAD,
                 label = "Scratchpad",
                 activeDeck = DeckMode.SCRATCHPAD,
                 colors = intArrayOf(Color.parseColor("#1E1A16"), Color.parseColor("#3A3229"), Color.parseColor("#4C4136")),
@@ -606,23 +636,196 @@ class VoiceFlowImeService : InputMethodService() {
             }
         )
 
-        specs.forEachIndexed { idx, spec ->
-            if (idx > 0) {
-                row.addView(View(this), LinearLayout.LayoutParams(dp(9f), 1))
-            }
+        val ordered = KeyboardPillId.normalizeOrder(currentPillOrder)
+        currentPillOrder = ordered.toMutableList()
+        val gapPx = dp(9f)
+
+        ordered.forEach { pillId ->
+            val spec = specsById[pillId] ?: return@forEach
             val isActive = spec.activeDeck != null && spec.activeDeck == currentDeck
+            val pillView = makeMutedGlarePill(
+                text = spec.label,
+                colors = if (isActive) spec.activeColors else spec.colors,
+                isActive = isActive,
+                onClick = spec.onClick
+            )
+            attachPillReorderTouchHandler(pillView, row, gapPx, spec.onClick)
             row.addView(
-                makeMutedGlarePill(
-                    text = spec.label,
-                    colors = if (isActive) spec.activeColors else spec.colors,
-                    isActive = isActive,
-                    onClick = spec.onClick
-                ),
+                pillView,
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                )
+                ).apply { rightMargin = gapPx }
             )
+        }
+    }
+
+    private fun attachPillReorderTouchHandler(
+        pillView: View,
+        row: LinearLayout,
+        gapPx: Int,
+        onTap: () -> Unit
+    ) {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        val edgeZonePx = dp(44f).toFloat()
+        val autoScrollStepPx = dp(10f)
+        val scrollLoc = IntArray(2)
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var lastRawX = 0f
+        var lastAnchorRawX = 0f
+        var movedPastSlop = false
+        var dragStarted = false
+
+        val longPressRunnable = Runnable {
+            if (!movedPastSlop && !isDraggingPill) {
+                dragStarted = true
+                isDraggingPill = true
+                lastAnchorRawX = lastRawX
+                actionScrollView?.requestDisallowInterceptTouchEvent(true)
+                pillView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                pillView.translationZ = dp(12f).toFloat()
+                pillView.animate()
+                    .scaleX(1.08f)
+                    .scaleY(1.08f)
+                    .alpha(0.95f)
+                    .setDuration(100L)
+                    .start()
+                DictationBus.showFeedback("Drag left or right to reorder", isError = false, durationMs = 1100L)
+            }
+        }
+
+        pillView.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    lastRawX = event.rawX
+                    movedPastSlop = false
+                    dragStarted = false
+                    v.postDelayed(longPressRunnable, 300L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    lastRawX = event.rawX
+                    if (!dragStarted) {
+                        val dist = hypot((event.rawX - downRawX).toDouble(), (event.rawY - downRawY).toDouble()).toFloat()
+                        if (dist > touchSlop) {
+                            movedPastSlop = true
+                            v.removeCallbacks(longPressRunnable)
+                        }
+                        false
+                    } else {
+                        val scrollView = actionScrollView
+                        if (scrollView != null) {
+                            scrollView.getLocationOnScreen(scrollLoc)
+                            val leftEdge = scrollLoc[0].toFloat()
+                            val rightEdge = leftEdge + scrollView.width
+                            val beforeScroll = scrollView.scrollX
+                            when {
+                                event.rawX < leftEdge + edgeZonePx -> scrollView.scrollBy(-autoScrollStepPx, 0)
+                                event.rawX > rightEdge - edgeZonePx -> scrollView.scrollBy(autoScrollStepPx, 0)
+                            }
+                            val actualDx = scrollView.scrollX - beforeScroll
+                            if (actualDx != 0) {
+                                lastAnchorRawX -= actualDx
+                            }
+                        }
+
+                        v.translationX = event.rawX - lastAnchorRawX
+
+                        val dragIndex = row.indexOfChild(v)
+                        if (dragIndex in 0 until row.childCount) {
+                            val dragCenterX = v.left + v.width / 2f + v.translationX
+                            if (dragIndex < row.childCount - 1) {
+                                val nextView = row.getChildAt(dragIndex + 1)
+                                if (dragCenterX > nextView.left + nextView.width * 0.5f) {
+                                    val tmp = currentPillOrder[dragIndex]
+                                    currentPillOrder[dragIndex] = currentPillOrder[dragIndex + 1]
+                                    currentPillOrder[dragIndex + 1] = tmp
+
+                                    val shift = nextView.width + gapPx
+                                    lastAnchorRawX += shift
+                                    v.translationX = event.rawX - lastAnchorRawX
+
+                                    row.removeViewAt(dragIndex)
+                                    row.addView(v, dragIndex + 1)
+
+                                    nextView.translationX = (v.width + gapPx).toFloat()
+                                    nextView.animate().translationX(0f).setDuration(130L).start()
+                                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            } else if (dragIndex > 0) {
+                                val prevView = row.getChildAt(dragIndex - 1)
+                                if (dragCenterX < prevView.left + prevView.width * 0.5f) {
+                                    val tmp = currentPillOrder[dragIndex]
+                                    currentPillOrder[dragIndex] = currentPillOrder[dragIndex - 1]
+                                    currentPillOrder[dragIndex - 1] = tmp
+
+                                    val shift = prevView.width + gapPx
+                                    lastAnchorRawX -= shift
+                                    v.translationX = event.rawX - lastAnchorRawX
+
+                                    row.removeViewAt(dragIndex)
+                                    row.addView(v, dragIndex - 1)
+
+                                    prevView.translationX = -(v.width + gapPx).toFloat()
+                                    prevView.animate().translationX(0f).setDuration(130L).start()
+                                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+                            // Also handle moving left when not at the rightmost index
+                            val currentIdx = row.indexOfChild(v)
+                            if (currentIdx == dragIndex && dragIndex > 0 && dragIndex < row.childCount - 1) {
+                                val prevView = row.getChildAt(dragIndex - 1)
+                                if (dragCenterX < prevView.left + prevView.width * 0.5f) {
+                                    val tmp = currentPillOrder[dragIndex]
+                                    currentPillOrder[dragIndex] = currentPillOrder[dragIndex - 1]
+                                    currentPillOrder[dragIndex - 1] = tmp
+
+                                    val shift = prevView.width + gapPx
+                                    lastAnchorRawX -= shift
+                                    v.translationX = event.rawX - lastAnchorRawX
+
+                                    row.removeViewAt(dragIndex)
+                                    row.addView(v, dragIndex - 1)
+
+                                    prevView.translationX = -(v.width + gapPx).toFloat()
+                                    prevView.animate().translationX(0f).setDuration(130L).start()
+                                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+                        }
+                        true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(longPressRunnable)
+                    if (dragStarted) {
+                        dragStarted = false
+                        isDraggingPill = false
+                        actionScrollView?.requestDisallowInterceptTouchEvent(false)
+                        v.translationZ = 0f
+                        v.animate()
+                            .translationX(0f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .alpha(1f)
+                            .setDuration(130L)
+                            .start()
+                        VoiceFlowApp.instance.settings.setTopBarPillOrder(currentPillOrder.toList())
+                        DictationBus.showFeedback("Pill order saved", isError = false, durationMs = 900L)
+                        true
+                    } else if (event.actionMasked == MotionEvent.ACTION_UP && !movedPastSlop) {
+                        onTap()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
         }
     }
 
@@ -641,6 +844,8 @@ class VoiceFlowImeService : InputMethodService() {
         currentTheme = cfg.appThemeMode
         currentHeightMode = cfg.keyboardHeightMode
         translateTargetLang = cfg.translateTargetLanguage
+        currentPillOrder = KeyboardPillId.normalizeOrder(cfg.topBarPillOrder).toMutableList()
+        isDraggingPill = false
         captureNextCommitToScratchpad = false
         currentDeck = DeckMode.VOICE
         lastUndoText = null
@@ -2276,7 +2481,6 @@ class VoiceFlowImeService : InputMethodService() {
             ).apply {
                 cornerRadius = dp(20f).toFloat()
             }
-            setOnClickListener { onClick() }
         }
         wrapper.addView(
             TextView(this).apply {

@@ -6,6 +6,7 @@ import com.voiceflow.app.data.ApiProviderProfile
 import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.ClipboardVaultReducer
 import com.voiceflow.app.data.KeyboardHeightMode
+import com.voiceflow.app.data.KeyboardPillId
 import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.ModelPricingCatalog
 import com.voiceflow.app.data.OfflineMacroExpander
@@ -368,6 +369,26 @@ class PricingAndUsageStatsTest {
                 RefinementStyle.CASUAL
             ),
             RefinementStyle.TONE_STACK_STYLES
+        )
+    }
+
+    @Test
+    fun keyboardPillOrderNormalizeAndMoveWorkSafely() {
+        val partial = listOf(KeyboardPillId.REPLY, KeyboardPillId.TONES, KeyboardPillId.REPLY)
+        val normalized = KeyboardPillId.normalizeOrder(partial)
+        assertEquals(KeyboardPillId.DEFAULT_ORDER.size, normalized.size)
+        assertEquals(KeyboardPillId.REPLY, normalized[0])
+        assertEquals(KeyboardPillId.TONES, normalized[1])
+
+        val moved = KeyboardPillId.move(KeyboardPillId.DEFAULT_ORDER, fromIndex = 4, toIndex = 0)
+        assertEquals(KeyboardPillId.SNIPPETS, moved[0])
+        assertEquals(KeyboardPillId.TONES, moved[1])
+        assertEquals(KeyboardPillId.DEFAULT_ORDER.size, moved.size)
+
+        // Out-of-bounds indices return unchanged normalized order
+        assertEquals(
+            KeyboardPillId.DEFAULT_ORDER,
+            KeyboardPillId.move(KeyboardPillId.DEFAULT_ORDER, fromIndex = -1, toIndex = 2)
         )
     }
 }

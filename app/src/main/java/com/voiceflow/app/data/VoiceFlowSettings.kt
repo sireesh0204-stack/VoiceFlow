@@ -28,7 +28,8 @@ data class VoiceFlowConfig(
     val showInBrowsers: Boolean = true,
     val appThemeMode: AppThemeMode = AppThemeMode.GRAPHITE,
     val keyboardHeightMode: KeyboardHeightMode = KeyboardHeightMode.STANDARD,
-    val translateTargetLanguage: String = "English"
+    val translateTargetLanguage: String = "English",
+    val topBarPillOrder: List<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -124,6 +125,11 @@ class VoiceFlowSettings(private val appContext: Context) {
     fun setTranslateTargetLanguage(lang: String) {
         val cleaned = lang.trim().ifBlank { "English" }
         update { it.copy(translateTargetLanguage = cleaned) }
+    }
+
+    fun setTopBarPillOrder(order: List<KeyboardPillId>) {
+        val normalized = KeyboardPillId.normalizeOrder(order)
+        update { it.copy(topBarPillOrder = normalized) }
     }
 
     fun setUseDifferentRewriteProvider(enabled: Boolean) {
@@ -373,7 +379,16 @@ class VoiceFlowSettings(private val appContext: Context) {
                 )
             }.getOrDefault(KeyboardHeightMode.STANDARD),
             translateTargetLanguage = prefs.getString(KEY_TRANSLATE_TARGET_LANG, "English")
-                ?.trim()?.ifBlank { "English" } ?: "English"
+                ?.trim()?.ifBlank { "English" } ?: "English",
+            topBarPillOrder = KeyboardPillId.normalizeOrder(
+                prefs.getString(KEY_TOP_BAR_PILL_ORDER, "")
+                    .orEmpty()
+                    .split(",")
+                    .mapNotNull { token ->
+                        val cleaned = token.trim()
+                        if (cleaned.isEmpty()) null else runCatching { KeyboardPillId.valueOf(cleaned) }.getOrNull()
+                    }
+            )
         )
     }
 
@@ -402,6 +417,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putString(KEY_APP_THEME_MODE, config.appThemeMode.name)
             .putString(KEY_KEYBOARD_HEIGHT_MODE, config.keyboardHeightMode.name)
             .putString(KEY_TRANSLATE_TARGET_LANG, config.translateTargetLanguage)
+            .putString(KEY_TOP_BAR_PILL_ORDER, config.topBarPillOrder.joinToString(",") { it.name })
             .apply()
     }
 
@@ -431,5 +447,6 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_APP_THEME_MODE = "app_theme_mode"
         private const val KEY_KEYBOARD_HEIGHT_MODE = "keyboard_height_mode"
         private const val KEY_TRANSLATE_TARGET_LANG = "translate_target_lang"
+        private const val KEY_TOP_BAR_PILL_ORDER = "top_bar_pill_order"
     }
 }

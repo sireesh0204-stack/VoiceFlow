@@ -146,6 +146,7 @@ import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.DiscoveredModel
 import com.voiceflow.app.data.HistoryEntry
 import com.voiceflow.app.data.KeyboardHeightMode
+import com.voiceflow.app.data.KeyboardPillId
 import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.LocalModelSpec
 import com.voiceflow.app.data.ModelPricingCatalog
@@ -1246,6 +1247,27 @@ fun VoiceFlowScreen(
                                             colors = smokedChipColors(),
                                             shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                                             label = { Text(lang, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Tip: Long-hold any top-bar pill on the keyboard and drag left/right to put your favorites first.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                if (config.topBarPillOrder != KeyboardPillId.DEFAULT_ORDER) {
+                                    TextButton(
+                                        onClick = {
+                                            app.settings.setTopBarPillOrder(KeyboardPillId.DEFAULT_ORDER)
+                                            statusBanner = "Keyboard pill order reset" to false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Reset Pill Order",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VoiceFlowTokens.PrimaryLightBlue
                                         )
                                     }
                                 }
