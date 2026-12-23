@@ -203,10 +203,6 @@ fun VoiceFlowScreen(
     onPinScratchpadShortcut: () -> Unit = {},
     onPickLocalSyncFolder: () -> Unit = {},
     onSyncLocalFolderNow: () -> Unit = {},
-    onConnectGoogleDrive: () -> Unit = {},
-    onSyncGoogleDriveNow: () -> Unit = {},
-    onBackupGoogleDrive: () -> Unit = {},
-    onRestoreGoogleDrive: () -> Unit = {},
     onExportBackupFile: () -> Unit = {},
     onImportBackupFile: () -> Unit = {},
     onLinkLiveSyncFile: () -> Unit = {},
@@ -1454,31 +1450,25 @@ fun VoiceFlowScreen(
                                 }
                             }
 
-                            // Scratchpad, Sync & Backup Card (Home Shortcut + Local/Obsidian + Google Drive)
+                            // Notes & Google Drive Card (Notes-only progressive disclosure: Link first -> expands Backup & Restore)
                             SmokedGlassSurface(
                                 cornerRadius = VoiceFlowTokens.RadiusXl,
                                 contentPadding = 16.dp,
                                 animateSize = true
                             ) {
                                 Text(
-                                    text = "Scratchpad, Sync & Backup",
+                                    text = "Notes & Google Drive",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = VoiceFlowTokens.OnSurface
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Pin Quick Scratchpad to your home screen, auto-sync notes to an Obsidian/local folder or Google Drive, and back up notes, snippets & clips (never API keys).",
+                                    text = "Pin Notes to your home screen, sync VoiceFlow_Notes.md live, and back up or restore your notes.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = VoiceFlowTokens.SilverMuted
                                 )
 
                                 Spacer(Modifier.height(12.dp))
-                                Text(
-                                    text = "Home-Screen Shortcut",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = VoiceFlowTokens.SilverMuted
-                                )
-                                Spacer(Modifier.height(6.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1493,7 +1483,7 @@ fun VoiceFlowScreen(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Pin to Home", style = MaterialTheme.typography.labelSmall)
+                                        Text("Pin Notes to Home", style = MaterialTheme.typography.labelSmall)
                                     }
                                     OutlinedButton(
                                         onClick = onOpenQuickScratchpad,
@@ -1502,7 +1492,7 @@ fun VoiceFlowScreen(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Open Scratchpad", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
+                                        Text("Open Notes", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
                                     }
                                 }
 
@@ -1510,10 +1500,119 @@ fun VoiceFlowScreen(
                                 GlassHairlineDivider()
                                 Spacer(Modifier.height(10.dp))
 
-                                // Local / Obsidian Folder Sync (100% Offline, zero setup)
+                                // Google Drive (Notes Only) — Link first, then expand Backup & Restore
+                                val hasLiveFile = config.liveSyncFileUri.isNotBlank()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Google Drive (Notes Only)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VoiceFlowTokens.SilverMuted
+                                    )
+                                    if (hasLiveFile) {
+                                        Text(
+                                            text = "● Linked",
+                                            fontSize = 10.5.sp,
+                                            color = VoiceFlowTokens.LiveWsMint
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+
+                                if (!hasLiveFile) {
+                                    Text(
+                                        text = "Link Google Drive to create VoiceFlow_Notes.md. Backup & Restore unlock once linked.",
+                                        fontSize = 11.sp,
+                                        color = VoiceFlowTokens.SilverSubtle
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Button(
+                                        onClick = onLinkLiveSyncFile,
+                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Link to Google Drive", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = hasLiveFile) {
+                                    Column {
+                                        val syncAgo = if (config.lastDriveSyncEpochMs > 0L) {
+                                            " · ${formatRelativeTime(config.lastDriveSyncEpochMs)}"
+                                        } else {
+                                            ""
+                                        }
+                                        Text(
+                                            text = "✓ ${config.liveSyncFileLabel.ifBlank { "VoiceFlow_Notes.md" }}$syncAgo",
+                                            fontSize = 11.sp,
+                                            color = VoiceFlowTokens.LiveWsMint
+                                        )
+                                        if (config.lastDriveBackupEpochMs > 0L) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = "Last notes backup: ${formatRelativeTime(config.lastDriveBackupEpochMs)}",
+                                                fontSize = 10.5.sp,
+                                                color = VoiceFlowTokens.SilverSubtle
+                                            )
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncLiveFileNow)
+                                            CompactSmokedAction(label = "Change File", onClick = onLinkLiveSyncFile)
+                                            CompactSmokedAction(
+                                                label = "Unlink",
+                                                onClick = {
+                                                    app.settings.setLiveSyncFile("", "")
+                                                    statusBanner = "Google Drive notes file unlinked" to false
+                                                }
+                                            )
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onExportBackupFile,
+                                                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                                border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Backup Notes", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
+                                            }
+                                            OutlinedButton(
+                                                onClick = onImportBackupFile,
+                                                shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                                                border = BorderStroke(1.dp, VoiceFlowTokens.OutlineVariant),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Restore Notes", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.OnSurface)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(Modifier.height(12.dp))
+                                GlassHairlineDivider()
+                                Spacer(Modifier.height(10.dp))
+
+                                // Local / Obsidian Folder (Notes Only, offline)
                                 val hasLocalFolder = config.localSyncFolderUri.isNotBlank()
                                 Text(
-                                    text = "Local / Obsidian Folder Sync (Live Markdown)",
+                                    text = "Local / Obsidian Folder (Offline Notes)",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = VoiceFlowTokens.SilverMuted
                                 )
@@ -1523,7 +1622,7 @@ fun VoiceFlowScreen(
                                         val ago = if (config.lastLocalSyncEpochMs > 0L) " · ${formatRelativeTime(config.lastLocalSyncEpochMs)}" else ""
                                         "Linked: ${config.localSyncFolderLabel.ifBlank { "Folder" }}/VoiceFlow_Scratchpad.md$ago"
                                     } else {
-                                        "Not linked — pick any folder (e.g. your Obsidian vault) for real-time offline .md sync."
+                                        "Optional — pick an offline folder (e.g. Obsidian vault) to mirror notes as Markdown."
                                     },
                                     fontSize = 11.sp,
                                     color = if (hasLocalFolder) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle
@@ -1534,12 +1633,12 @@ fun VoiceFlowScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     CompactSmokedAction(
-                                        label = if (hasLocalFolder) "Change Folder" else "Choose Folder",
+                                        label = if (hasLocalFolder) "Sync Now" else "Choose Folder",
                                         isAccent = !hasLocalFolder,
-                                        onClick = onPickLocalSyncFolder
+                                        onClick = if (hasLocalFolder) onSyncLocalFolderNow else onPickLocalSyncFolder
                                     )
                                     if (hasLocalFolder) {
-                                        CompactSmokedAction(label = "Sync Now", onClick = onSyncLocalFolderNow)
+                                        CompactSmokedAction(label = "Change Folder", onClick = onPickLocalSyncFolder)
                                         CompactSmokedAction(
                                             label = "Disconnect",
                                             onClick = {
@@ -1548,187 +1647,6 @@ fun VoiceFlowScreen(
                                             }
                                         )
                                     }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                GlassHairlineDivider()
-                                Spacer(Modifier.height(10.dp))
-
-                                // Zero-Setup Google Drive Live File Sync & Backup (Works Immediately!)
-                                val hasLiveFile = config.liveSyncFileUri.isNotBlank()
-                                Text(
-                                    text = "Google Drive Sync & Backup (Works Immediately)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = VoiceFlowTokens.SilverMuted
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = if (hasLiveFile) {
-                                        val ago = if (config.lastDriveSyncEpochMs > 0L) " · ${formatRelativeTime(config.lastDriveSyncEpochMs)}" else ""
-                                        "Live file: ${config.liveSyncFileLabel.ifBlank { "VoiceFlow_Scratchpad.md" }}$ago"
-                                    } else {
-                                        "Pick Google Drive in Android's file saver to link a live VoiceFlow_Scratchpad.md — zero Google Cloud setup needed!"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = if (hasLiveFile) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    CompactSmokedAction(
-                                        label = if (hasLiveFile) "Change File" else "Link Live Drive File",
-                                        isAccent = !hasLiveFile,
-                                        onClick = onLinkLiveSyncFile
-                                    )
-                                    if (hasLiveFile) {
-                                        CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncLiveFileNow)
-                                        CompactSmokedAction(
-                                            label = "Unlink",
-                                            onClick = {
-                                                app.settings.setLiveSyncFile("", "")
-                                                statusBanner = "Live sync file unlinked" to false
-                                            }
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = onExportBackupFile,
-                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                        border = BorderStroke(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.45f)),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Backup to Drive", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.PrimaryLightBlue)
-                                    }
-                                    OutlinedButton(
-                                        onClick = onImportBackupFile,
-                                        shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                        border = BorderStroke(1.dp, VoiceFlowTokens.OutlineVariant),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Restore Backup", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.OnSurface)
-                                    }
-                                }
-
-                                Spacer(Modifier.height(12.dp))
-                                GlassHairlineDivider()
-                                Spacer(Modifier.height(10.dp))
-
-                                // Direct Drive API (Optional 1-time Google Cloud Android OAuth ID)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Direct Drive API (Optional OAuth)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = VoiceFlowTokens.SilverMuted
-                                    )
-                                    Text(
-                                        text = if (config.googleDriveConnected) "Connected" else "Not configured",
-                                        fontSize = 10.sp,
-                                        color = if (config.googleDriveConnected) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverSubtle
-                                    )
-                                }
-                                if (config.lastDriveBackupEpochMs > 0L || config.lastDriveSyncEpochMs > 0L) {
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = buildString {
-                                            if (config.lastDriveSyncEpochMs > 0L) {
-                                                append("Last sync: ${formatRelativeTime(config.lastDriveSyncEpochMs)}")
-                                            }
-                                            if (config.lastDriveSyncEpochMs > 0L && config.lastDriveBackupEpochMs > 0L) append(" · ")
-                                            if (config.lastDriveBackupEpochMs > 0L) {
-                                                append("Last backup: ${formatRelativeTime(config.lastDriveBackupEpochMs)}")
-                                            }
-                                        },
-                                        fontSize = 10.5.sp,
-                                        color = VoiceFlowTokens.SilverMuted
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (!config.googleDriveConnected) {
-                                        CompactSmokedAction(
-                                            label = "Connect Drive API",
-                                            onClick = onConnectGoogleDrive
-                                        )
-                                        CompactSmokedAction(
-                                            label = "Copy Package",
-                                            onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(ClipData.newPlainText("Package", "dev.sireesh.voiceflow"))
-                                                statusBanner = "Copied package name" to false
-                                            }
-                                        )
-                                        CompactSmokedAction(
-                                            label = "Copy SHA-1",
-                                            onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                cm?.setPrimaryClip(
-                                                    ClipData.newPlainText(
-                                                        "SHA-1",
-                                                        "84:AE:09:76:EB:C6:09:F0:44:62:00:8E:B9:2B:27:77:4A:74:DE:9C"
-                                                    )
-                                                )
-                                                statusBanner = "Copied SHA-1 fingerprint" to false
-                                            }
-                                        )
-                                    } else {
-                                        CompactSmokedAction(label = "Sync Now", isAccent = true, onClick = onSyncGoogleDriveNow)
-                                        CompactSmokedAction(label = "Backup All", onClick = onBackupGoogleDrive)
-                                        CompactSmokedAction(label = "Restore", onClick = onRestoreGoogleDrive)
-                                        CompactSmokedAction(
-                                            label = "Disconnect",
-                                            onClick = {
-                                                app.settings.setGoogleDriveConnected(false)
-                                                statusBanner = "Google Drive disconnected" to false
-                                            }
-                                        )
-                                    }
-                                }
-                                if (config.googleDriveConnected) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Auto-sync Scratchpad to Drive API",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = VoiceFlowTokens.OnSurface
-                                        )
-                                        Switch(
-                                            checked = config.googleDriveAutoSync,
-                                            onCheckedChange = { app.settings.setGoogleDriveAutoSync(it) },
-                                            colors = SwitchDefaults.colors(
-                                                checkedThumbColor = Color.White,
-                                                checkedTrackColor = VoiceFlowTokens.GeminiBlueDeep,
-                                                uncheckedThumbColor = VoiceFlowTokens.SilverMuted,
-                                                uncheckedTrackColor = VoiceFlowTokens.SurfaceCardHighest
-                                            )
-                                        )
-                                    }
-                                } else {
-                                    Spacer(Modifier.height(5.dp))
-                                    Text(
-                                        text = "Optional 1-time free Android OAuth ID in Google Cloud Console (drive.file scope) for silent background API sync.",
-                                        fontSize = 10.sp,
-                                        color = VoiceFlowTokens.SilverSubtle
-                                    )
                                 }
                             }
 

@@ -4,7 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Deep obsidian velvet base infused with vivid Google-aurora glow -->
+    <!-- Deep obsidian midnight velvet base (seamless on all Android adaptive masks) -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -13,59 +13,35 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item android:color="#070B16" android:offset="0.0" />
-                <item android:color="#10255E" android:offset="0.45" />
-                <item android:color="#1A49B8" android:offset="0.80" />
-                <item android:color="#0A1024" android:offset="1.0" />
+                <item android:color="#06080F" android:offset="0.0" />
+                <item android:color="#080B14" android:offset="0.5" />
+                <item android:color="#05070D" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Soft vibrant aurora blooms -->
+    <!-- Subtle centered moody aurora ambient bloom -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="28"
-                android:centerY="28"
-                android:gradientRadius="62"
+                android:centerX="50"
+                android:centerY="48"
+                android:gradientRadius="44"
                 android:type="radial">
-                <item android:color="#CC4285F4" android:offset="0.0" />
-                <item android:color="#004285F4" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:centerX="84"
-                android:centerY="34"
-                android:gradientRadius="52"
-                android:type="radial">
-                <item android:color="#A634A853" android:offset="0.0" />
-                <item android:color="#0034A853" android:offset="1.0" />
+                <item android:color="#402574F1" android:offset="0.0" />
+                <item android:color="#1A7D49EB" android:offset="0.55" />
+                <item android:color="#0006080F" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="80"
-                android:centerY="84"
-                android:gradientRadius="56"
+                android:centerX="64"
+                android:centerY="60"
+                android:gradientRadius="34"
                 android:type="radial">
-                <item android:color="#B07C3AED" android:offset="0.0" />
-                <item android:color="#007C3AED" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:centerX="26"
-                android:centerY="84"
-                android:gradientRadius="46"
-                android:type="radial">
-                <item android:color="#88FBBC05" android:offset="0.0" />
-                <item android:color="#00FBBC05" android:offset="1.0" />
+                <item android:color="#2E16A75D" android:offset="0.0" />
+                <item android:color="#0006080F" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

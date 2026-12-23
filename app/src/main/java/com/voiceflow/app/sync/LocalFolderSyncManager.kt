@@ -73,6 +73,33 @@ object LocalFolderSyncManager {
         }
     }
 
+    suspend fun exportNotesBackupToUri(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val app = VoiceFlowApp.instance
+            val notes = app.scratchpad.notes.value
+            val json = VoiceFlowBackupSerializer.serializeNotesBackupJson(notes)
+            val out = context.contentResolver.openOutputStream(uri, "wt")
+                ?: error("Could not open destination file for backup.")
+            out.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+                stream.flush()
+            }
+            app.settings.setLastDriveBackupEpochMs(System.currentTimeMillis())
+            "Backed up ${notes.size} note(s) to Drive"
+        }
+    }
+
+    suspend fun importNotesBackupFromUri(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: error("Could not open backup file.")
+            val raw = input.use { it.bufferedReader(Charsets.UTF_8).readText() }
+            val notes = VoiceFlowBackupSerializer.parseNotesBackupJson(raw).getOrThrow()
+            VoiceFlowApp.instance.scratchpad.mergeNotes(notes)
+            "Restored ${notes.size} note(s)"
+        }
+    }
+
     suspend fun exportBackupToUri(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val app = VoiceFlowApp.instance

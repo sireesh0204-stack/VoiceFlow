@@ -30,6 +30,8 @@ object VoiceFlowBackupSerializer {
 
     const val SCHEMA_VERSION = 1
     const val SCRATCHPAD_MD_FILENAME = "VoiceFlow_Scratchpad.md"
+    const val NOTES_MD_FILENAME = "VoiceFlow_Notes.md"
+    const val NOTES_BACKUP_JSON_FILENAME = "VoiceFlow_Notes_Backup.json"
     const val FULL_BACKUP_JSON_FILENAME = "VoiceFlow_Backup.json"
 
     fun renderScratchpadMarkdown(
@@ -60,6 +62,69 @@ object VoiceFlowBackupSerializer {
             }
         }
         return sb.toString()
+    }
+
+    /**
+     * Notes-only backup JSON (never includes snippets, clips, settings, API keys, or OAuth tokens).
+     */
+    fun serializeNotesBackupJson(
+        notes: List<ScratchpadNote>,
+        exportedAtEpochMs: Long = System.currentTimeMillis()
+    ): String {
+        val root = JSONObject().apply {
+            put("app", "VoiceFlow")
+            put("scope", "notes")
+            put("schemaVersion", SCHEMA_VERSION)
+            put("exportedAtEpochMs", exportedAtEpochMs)
+            put("notes", JSONArray(notes.map { it.toJson() }))
+        }
+        return root.toString(2)
+    }
+
+    /**
+     * Parses a notes-only backup JSON (or legacy full backup JSON containing `notes`),
+     * with fallback parsing for VoiceFlow Markdown (`VoiceFlow_Notes.md` / `VoiceFlow_Scratchpad.md`).
+     */
+    fun parseNotesBackupJson(rawText: String): Result<List<ScratchpadNote>> = runCatching {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) error("Backup file is empty.")
+
+        if (trimmed.startsWith("{")) {
+            val root = JSONObject(trimmed)
+            val arr = root.optJSONArray("notes")
+                ?: error("No notes found in backup file.")
+            return@runCatching buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { ScratchpadNote.fromJson(it)?.let(::add) }
+                }
+            }
+        }
+
+        // Markdown fallback: sections separated by `---` under `## <heading>`
+        val sections = trimmed.split(Regex("(?m)^---\\s*$"))
+        val parsedNotes = buildList {
+            val now = System.currentTimeMillis()
+            sections.forEachIndexed { idx, rawSection ->
+                val cleanedLines = rawSection.lines()
+                    .map { it.trimEnd() }
+                    .dropWhile { it.isBlank() || it.startsWith("# ") || it.startsWith("## ") }
+                    .dropLastWhile { it.isBlank() }
+                val body = cleanedLines.joinToString("\n").trim()
+                if (body.isNotEmpty() && body != "_No notes yet._") {
+                    add(
+                        ScratchpadNote(
+                            id = "md-$idx-${body.hashCode()}",
+                            text = body,
+                            createdEpochMs = now - idx * 1000L
+                        )
+                    )
+                }
+            }
+        }
+        if (parsedNotes.isEmpty()) {
+            error("No valid notes found in backup file.")
+        }
+        parsedNotes
     }
 
     fun serializeFullBackupJson(

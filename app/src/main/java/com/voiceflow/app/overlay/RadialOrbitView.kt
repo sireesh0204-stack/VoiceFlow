@@ -1111,7 +1111,7 @@ class RadialOrbitView(context: Context) : View(context) {
         const val IDLE_GRADIENT_FLOW_SPEED = 0.72f
         const val ACTIVE_GRADIENT_FLOW_SPEED = 1.25f
 
-        private const val FLUID_PILL_AGSL = """
+        internal const val FLUID_PILL_AGSL = """
             uniform float2 uSize;
             uniform float uTime;
             uniform float uActive;

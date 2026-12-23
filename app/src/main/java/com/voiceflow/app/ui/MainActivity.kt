@@ -16,7 +16,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -32,10 +31,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
-import com.google.android.gms.auth.api.identity.Identity
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.VoiceFlowBackupSerializer
-import com.voiceflow.app.sync.GoogleDriveSyncManager
 import com.voiceflow.app.sync.LocalFolderSyncManager
 import kotlinx.coroutines.launch
 
@@ -51,17 +48,9 @@ data class PermissionStatusSnapshot(
 
 class MainActivity : ComponentActivity() {
 
-    private enum class PendingDriveAction {
-        CONNECT,
-        SYNC,
-        BACKUP,
-        RESTORE
-    }
-
     private var permissionSnapshot by mutableStateOf(PermissionStatusSnapshot())
     private var openTabRequest by mutableStateOf<String?>(null)
     private var syncStatusFeedback by mutableStateOf<Pair<String, Boolean>?>(null)
-    private var pendingDriveAction: PendingDriveAction = PendingDriveAction.CONNECT
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -93,9 +82,9 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
-            LocalFolderSyncManager.exportBackupToUri(this@MainActivity, uri)
+            LocalFolderSyncManager.exportNotesBackupToUri(this@MainActivity, uri)
                 .onSuccess { syncStatusFeedback = it to false }
-                .onFailure { syncStatusFeedback = (it.message ?: "Export failed") to true }
+                .onFailure { syncStatusFeedback = (it.message ?: "Backup failed") to true }
         }
     }
 
@@ -104,9 +93,9 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch {
-            LocalFolderSyncManager.importBackupFromUri(this@MainActivity, uri)
+            LocalFolderSyncManager.importNotesBackupFromUri(this@MainActivity, uri)
                 .onSuccess { syncStatusFeedback = it to false }
-                .onFailure { syncStatusFeedback = (it.message ?: "Import failed") to true }
+                .onFailure { syncStatusFeedback = (it.message ?: "Restore failed") to true }
         }
     }
 
@@ -119,31 +108,12 @@ class MainActivity : ComponentActivity() {
             contentResolver.takePersistableUriPermission(uri, flags)
         }
         val label = DocumentFile.fromSingleUri(this, uri)?.name?.takeIf { it.isNotBlank() }
-            ?: VoiceFlowBackupSerializer.SCRATCHPAD_MD_FILENAME
+            ?: VoiceFlowBackupSerializer.NOTES_MD_FILENAME
         VoiceFlowApp.instance.settings.setLiveSyncFile(uri.toString(), label)
         lifecycleScope.launch {
             LocalFolderSyncManager.syncScratchpadToLinkedFile(this@MainActivity)
-                .onSuccess { syncStatusFeedback = "Linked live file: $it" to false }
-                .onFailure { syncStatusFeedback = (it.message ?: "Live file sync failed") to true }
-        }
-    }
-
-    private val driveAuthLauncher = registerForActivityResult(
-        ActivityResultContracts.StartIntentSenderForResult()
-    ) { activityResult ->
-        if (activityResult.resultCode != Activity.RESULT_OK || activityResult.data == null) {
-            syncStatusFeedback = "Google Drive sign-in cancelled." to true
-            return@registerForActivityResult
-        }
-        runCatching {
-            val authResult = Identity.getAuthorizationClient(this)
-                .getAuthorizationResultFromIntent(activityResult.data!!)
-            val token = authResult.accessToken?.takeIf { it.isNotBlank() }
-                ?: error("No access token returned by Google.")
-            VoiceFlowApp.instance.settings.setGoogleDriveConnected(true)
-            executeDriveAction(pendingDriveAction, token)
-        }.onFailure { err ->
-            syncStatusFeedback = (err.message ?: "Google Drive authorization failed.") to true
+                .onSuccess { syncStatusFeedback = "Linked to Drive: $it" to false }
+                .onFailure { syncStatusFeedback = (it.message ?: "Drive sync failed") to true }
         }
     }
 
@@ -213,30 +183,26 @@ class MainActivity : ComponentActivity() {
                                     .onFailure { syncStatusFeedback = (it.message ?: "Folder sync failed") to true }
                             }
                         },
-                        onConnectGoogleDrive = { requestDriveAction(PendingDriveAction.CONNECT) },
-                        onSyncGoogleDriveNow = { requestDriveAction(PendingDriveAction.SYNC) },
-                        onBackupGoogleDrive = { requestDriveAction(PendingDriveAction.BACKUP) },
-                        onRestoreGoogleDrive = { requestDriveAction(PendingDriveAction.RESTORE) },
                         onExportBackupFile = {
                             runCatching {
-                                exportBackupLauncher.launch(VoiceFlowBackupSerializer.FULL_BACKUP_JSON_FILENAME)
+                                exportBackupLauncher.launch(VoiceFlowBackupSerializer.NOTES_BACKUP_JSON_FILENAME)
                             }.onFailure { syncStatusFeedback = "Could not open file saver." to true }
                         },
                         onImportBackupFile = {
                             runCatching {
-                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                importBackupLauncher.launch(arrayOf("application/json", "text/markdown", "text/plain", "*/*"))
                             }.onFailure { syncStatusFeedback = "Could not open file picker." to true }
                         },
                         onLinkLiveSyncFile = {
                             runCatching {
-                                linkLiveSyncFileLauncher.launch(VoiceFlowBackupSerializer.SCRATCHPAD_MD_FILENAME)
+                                linkLiveSyncFileLauncher.launch(VoiceFlowBackupSerializer.NOTES_MD_FILENAME)
                             }.onFailure { syncStatusFeedback = "Could not open file picker." to true }
                         },
                         onSyncLiveFileNow = {
                             lifecycleScope.launch {
                                 LocalFolderSyncManager.syncScratchpadToLinkedFile(this@MainActivity)
                                     .onSuccess { syncStatusFeedback = it to false }
-                                    .onFailure { syncStatusFeedback = (it.message ?: "Live file sync failed") to true }
+                                    .onFailure { syncStatusFeedback = (it.message ?: "Drive sync failed") to true }
                             }
                         }
                     )
@@ -307,52 +273,6 @@ class MainActivity : ComponentActivity() {
     private fun openInputMethodSettings() {
         val intent = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
         runCatching { startActivity(intent) }
-    }
-
-    private fun requestDriveAction(action: PendingDriveAction) {
-        pendingDriveAction = action
-        lifecycleScope.launch {
-            val result = GoogleDriveSyncManager.authorize(this@MainActivity)
-            result.onSuccess { auth ->
-                if (auth.hasResolution() && auth.pendingIntent != null) {
-                    val req = IntentSenderRequest.Builder(auth.pendingIntent!!.intentSender).build()
-                    runCatching { driveAuthLauncher.launch(req) }
-                        .onFailure { syncStatusFeedback = "Could not launch Google sign-in." to true }
-                } else {
-                    val token = auth.accessToken
-                    if (token.isNullOrBlank()) {
-                        syncStatusFeedback = "Google Drive OAuth not configured for this build yet. Use Export/Import Backup or Folder Sync." to true
-                    } else {
-                        VoiceFlowApp.instance.settings.setGoogleDriveConnected(true)
-                        executeDriveAction(action, token)
-                    }
-                }
-            }.onFailure { err ->
-                val rawMsg = err.message.orEmpty()
-                val friendly = if (rawMsg.contains("10:") || rawMsg.contains("DEVELOPER_ERROR", ignoreCase = true) || rawMsg.contains("10")) {
-                    "Direct Drive OAuth requires 1-time Google Cloud Android Client ID setup (copy Package & SHA-1 below). Meanwhile, use 'Link Live Drive File' or 'Backup to Drive' — both work immediately!"
-                } else {
-                    "Drive OAuth unavailable (${rawMsg.ifBlank { "setup needed" }}). Use 'Link Live Drive File' or 'Backup to Drive' right above — both work with Google Drive right now!"
-                }
-                syncStatusFeedback = friendly to true
-            }
-        }
-    }
-
-    private fun executeDriveAction(action: PendingDriveAction, accessToken: String) {
-        lifecycleScope.launch {
-            val outcome = when (action) {
-                PendingDriveAction.CONNECT -> {
-                    VoiceFlowApp.instance.settings.setGoogleDriveConnected(true)
-                    Result.success("Google Drive connected! You can now enable Auto-sync or tap Backup.")
-                }
-                PendingDriveAction.SYNC -> GoogleDriveSyncManager.syncScratchpadToDrive(accessToken)
-                PendingDriveAction.BACKUP -> GoogleDriveSyncManager.backupAllToDrive(accessToken)
-                PendingDriveAction.RESTORE -> GoogleDriveSyncManager.restoreAllFromDrive(accessToken)
-            }
-            outcome.onSuccess { syncStatusFeedback = it to false }
-                .onFailure { syncStatusFeedback = (it.message ?: "Google Drive action failed.") to true }
-        }
     }
 
     private fun openAppBatteryInfoSettings() {

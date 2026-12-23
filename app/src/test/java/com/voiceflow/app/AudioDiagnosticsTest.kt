@@ -1,9 +1,14 @@
 package com.voiceflow.app
 
 import com.voiceflow.app.audio.WavEncoder
+import com.voiceflow.app.data.ScratchpadNote
+import com.voiceflow.app.data.VoiceFlowBackupSerializer
+import com.voiceflow.app.data.VoiceFlowConfig
 import com.voiceflow.app.service.DictationState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -37,5 +42,43 @@ class AudioDiagnosticsTest {
         val second = DictationState.Feedback("Mic received 0 audio", isError = true)
         assertNotEquals(first.id, second.id)
         assertNotEquals(first, second)
+    }
+
+    @Test
+    fun notesBackupJson_roundTripsNotesOnlyWithoutSecrets() {
+        val sample = listOf(
+            ScratchpadNote("n1", "Send Q4 summary to Priya", 1700000000000L),
+            ScratchpadNote("n2", "- [ ] Buy espresso beans", 1700000060000L)
+        )
+        val json = VoiceFlowBackupSerializer.serializeNotesBackupJson(sample, exportedAtEpochMs = 1700000100000L)
+        assertTrue(json.contains("\"scope\": \"notes\""))
+        assertFalse(json.contains("snippets"))
+        assertFalse(json.contains("clips"))
+        assertFalse(json.contains("apiKey"))
+
+        val parsed = VoiceFlowBackupSerializer.parseNotesBackupJson(json).getOrThrow()
+        assertEquals(2, parsed.size)
+        assertEquals("Send Q4 summary to Priya", parsed[0].text)
+        assertEquals("- [ ] Buy espresso beans", parsed[1].text)
+    }
+
+    @Test
+    fun notesBackupParser_supportsFullBackupJsonAndMarkdownFallback() {
+        val sample = listOf(ScratchpadNote("n1", "Call dentist at 4:30 PM", 1700000000000L))
+        val fullJson = VoiceFlowBackupSerializer.serializeFullBackupJson(
+            config = VoiceFlowConfig(),
+            notes = sample,
+            snippets = emptyList(),
+            clips = emptyList(),
+            exportedAtEpochMs = 1700000100000L
+        )
+        val fromFull = VoiceFlowBackupSerializer.parseNotesBackupJson(fullJson).getOrThrow()
+        assertEquals(1, fromFull.size)
+        assertEquals("Call dentist at 4:30 PM", fromFull[0].text)
+
+        val md = VoiceFlowBackupSerializer.renderScratchpadMarkdown(sample)
+        val fromMd = VoiceFlowBackupSerializer.parseNotesBackupJson(md).getOrThrow()
+        assertEquals(1, fromMd.size)
+        assertEquals("Call dentist at 4:30 PM", fromMd[0].text)
     }
 }
