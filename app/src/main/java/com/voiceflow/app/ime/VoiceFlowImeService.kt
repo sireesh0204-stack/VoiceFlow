@@ -105,9 +105,7 @@ class VoiceFlowImeService : InputMethodService() {
     )
 
     private var serviceScope: CoroutineScope? = null
-    private var rootFrame: FrameLayout? = null
-    private var auroraBackdropView: KeyboardAuroraBackdropView? = null
-    private var rootContainer: LinearLayout? = null
+    private var rootContainer: AuroraKeyboardRootLayout? = null
     private var actionScrollView: HorizontalScrollView? = null
     private var topBarRow: LinearLayout? = null
     private var currentPillOrder: MutableList<KeyboardPillId> = KeyboardPillId.DEFAULT_ORDER.toMutableList()
@@ -243,7 +241,7 @@ class VoiceFlowImeService : InputMethodService() {
                 val active = state is DictationState.Connecting ||
                     state is DictationState.Listening ||
                     state is DictationState.Processing
-                auroraBackdropView?.setActive(active)
+                rootContainer?.setActive(active)
                 updateStatusBanner(state)
                 if (state is DictationState.Listening) {
                     val preview = state.displayPreview.trim()
@@ -301,7 +299,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
-        auroraBackdropView?.setRunning(false)
+        rootContainer?.setRunning(false)
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.cancel(this)
         }
@@ -309,6 +307,8 @@ class VoiceFlowImeService : InputMethodService() {
         serviceScope = null
         super.onDestroy()
     }
+
+    override fun onEvaluateFullscreenMode(): Boolean = false
 
     override fun onCreateInputView(): View {
         val cfg = VoiceFlowApp.instance.settings.current
@@ -323,34 +323,11 @@ class VoiceFlowImeService : InputMethodService() {
         val basePadTop = dp(12f)
         val minBottomPad = dp(34f)
 
-        val outerFrame = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        rootFrame = outerFrame
-
-        val backdrop = KeyboardAuroraBackdropView(this).apply {
+        val root = AuroraKeyboardRootLayout(this).apply {
             setThemeMode(currentTheme)
             setRunning(true)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-        auroraBackdropView = backdrop
-        outerFrame.addView(backdrop)
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.TRANSPARENT)
-            clipChildren = false
-            clipToPadding = false
             setPadding(basePadH, basePadTop, basePadH, minBottomPad)
-            layoutParams = FrameLayout.LayoutParams(
+            layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -361,12 +338,12 @@ class VoiceFlowImeService : InputMethodService() {
                     @Suppress("DEPRECATION")
                     insets.systemWindowInsetBottom
                 }
-                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, navBottom + dp(26f)))
+                val safeNavBottom = navBottom.coerceIn(0, dp(64f))
+                v.setPadding(basePadH, basePadTop, basePadH, maxOf(minBottomPad, safeNavBottom + dp(26f)))
                 insets
             }
         }
         rootContainer = root
-        outerFrame.addView(root)
         applyRootTheme()
 
         // 1. TOP BAR: Horizontally scrollable 8 muted, slightly dull, outline-free, roomy pills (long-hold drag to reorder)
@@ -513,20 +490,19 @@ class VoiceFlowImeService : InputMethodService() {
         bottomDock.addView(enterBtn)
         root.addView(bottomDock)
 
-        outerFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val targetOrb = orbView ?: return@addOnLayoutChangeListener
-            val cx = root.left + bottomDock.left + targetOrb.left + targetOrb.width / 2f
-            val cy = root.top + bottomDock.top + targetOrb.top + targetOrb.height / 2f
-            auroraBackdropView?.setOriginPx(cx, cy)
+            val cx = bottomDock.left + targetOrb.left + targetOrb.width / 2f
+            val cy = bottomDock.top + targetOrb.top + targetOrb.height / 2f
+            root.setOriginPx(cx, cy)
         }
 
         renderDeck()
-        return outerFrame
+        return root
     }
 
     private fun applyRootTheme() {
-        auroraBackdropView?.setThemeMode(currentTheme)
-        rootContainer?.setBackgroundColor(Color.TRANSPARENT)
+        rootContainer?.setThemeMode(currentTheme)
     }
 
     private fun applyUtilityTheme() {
@@ -851,7 +827,7 @@ class VoiceFlowImeService : InputMethodService() {
         lastUndoText = null
         undoButtonView?.visibility = View.GONE
         applyRootTheme()
-        auroraBackdropView?.setRunning(true)
+        rootContainer?.setRunning(true)
         rebuildTopBar()
         applyUtilityTheme()
         updateStatusBanner(DictationBus.state.value)
@@ -859,7 +835,7 @@ class VoiceFlowImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        auroraBackdropView?.setRunning(false)
+        rootContainer?.setRunning(false)
         if (DictationBus.isSessionActive()) {
             DictationForegroundService.stopAndInsert(this)
         }

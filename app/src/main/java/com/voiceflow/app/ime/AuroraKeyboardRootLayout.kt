@@ -12,21 +12,21 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import android.view.Choreographer
-import android.view.View
+import android.widget.LinearLayout
 import com.voiceflow.app.data.AppThemeMode
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Infinite zero-allocation fluid Google-color aurora backdrop behind the VoiceFlow keyboard.
- * Radiates smoothly outward from the mic button across ~70% of the keyboard canvas, leaving
- * the outer ~30% tinted to the active theme (`Pitch Black`, `Graphite`, or `Titanium Glass`).
+ * Vertical `LinearLayout` root for the VoiceFlow keyboard that draws the infinite zero-allocation
+ * fluid Google-color aurora directly in `onDraw()` behind its children.
  *
- * - API 33+: Organic domain-warped AGSL RuntimeShader with anti-banded fine film grain.
- * - API 26–32: Zero-allocation drifting RadialGradient blobs + cached BitmapShader film grain.
+ * Because it IS the `WRAP_CONTENT` root container, its measured height is strictly bounded by
+ * `[topBar] + [deckHost] + [bottomDock] + [padding]` — it can never stretch full-screen in
+ * immersive apps like Instagram Stories (unlike a `MATCH_PARENT` child `View` under `AT_MOST`).
  */
-class KeyboardAuroraBackdropView(context: Context) : View(context) {
+class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
 
     private var themeMode: AppThemeMode = AppThemeMode.GRAPHITE
     private var baseColorInt: Int = Color.parseColor("#090C14")
@@ -97,8 +97,10 @@ class KeyboardAuroraBackdropView(context: Context) : View(context) {
     }
 
     init {
-        isClickable = false
-        isFocusable = false
+        orientation = VERTICAL
+        setWillNotDraw(false)
+        clipChildren = false
+        clipToPadding = false
         setThemeMode(AppThemeMode.GRAPHITE)
     }
 
