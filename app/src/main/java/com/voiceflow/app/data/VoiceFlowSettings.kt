@@ -38,7 +38,8 @@ data class VoiceFlowConfig(
     val googleDriveAutoSync: Boolean = false,
     val lastLocalSyncEpochMs: Long = 0L,
     val lastDriveSyncEpochMs: Long = 0L,
-    val lastDriveBackupEpochMs: Long = 0L
+    val lastDriveBackupEpochMs: Long = 0L,
+    val stopNoteOnScreenOff: Boolean = false
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -172,6 +173,10 @@ class VoiceFlowSettings(private val appContext: Context) {
 
     fun setLastDriveBackupEpochMs(epochMs: Long) {
         update { it.copy(lastDriveBackupEpochMs = epochMs) }
+    }
+
+    fun setStopNoteOnScreenOff(stopOnOff: Boolean) {
+        update { it.copy(stopNoteOnScreenOff = stopOnOff) }
     }
 
     fun setUseDifferentRewriteProvider(enabled: Boolean) {
@@ -439,7 +444,8 @@ class VoiceFlowSettings(private val appContext: Context) {
             googleDriveAutoSync = prefs.getBoolean(KEY_GDRIVE_AUTO_SYNC, false),
             lastLocalSyncEpochMs = prefs.getLong(KEY_LAST_LOCAL_SYNC_MS, 0L),
             lastDriveSyncEpochMs = prefs.getLong(KEY_LAST_DRIVE_SYNC_MS, 0L),
-            lastDriveBackupEpochMs = prefs.getLong(KEY_LAST_DRIVE_BACKUP_MS, 0L)
+            lastDriveBackupEpochMs = prefs.getLong(KEY_LAST_DRIVE_BACKUP_MS, 0L),
+            stopNoteOnScreenOff = prefs.getBoolean(KEY_STOP_NOTE_ON_SCREEN_OFF, false)
         )
     }
 
@@ -478,6 +484,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putLong(KEY_LAST_LOCAL_SYNC_MS, config.lastLocalSyncEpochMs)
             .putLong(KEY_LAST_DRIVE_SYNC_MS, config.lastDriveSyncEpochMs)
             .putLong(KEY_LAST_DRIVE_BACKUP_MS, config.lastDriveBackupEpochMs)
+            .putBoolean(KEY_STOP_NOTE_ON_SCREEN_OFF, config.stopNoteOnScreenOff)
             .apply()
     }
 
@@ -517,5 +524,6 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_LAST_LOCAL_SYNC_MS = "last_local_sync_ms"
         private const val KEY_LAST_DRIVE_SYNC_MS = "last_drive_sync_ms"
         private const val KEY_LAST_DRIVE_BACKUP_MS = "last_drive_backup_ms"
+        private const val KEY_STOP_NOTE_ON_SCREEN_OFF = "stop_note_on_screen_off"
     }
 }

@@ -339,10 +339,11 @@ class DictationForegroundService : Service() {
         // latestInterim already contains the full live display (final + current interim); fall back to latestFinal
         val liveBestText = latestInterim.trim().ifBlank { latestFinal.trim() }
         val hasLiveWords = liveBestText.isNotBlank()
-        val needsRewrite = style != RefinementStyle.NONE ||
-            (requestConfig.mode == TranscriptionMode.SMART &&
-                !requestConfig.usesNativeSmartMode &&
-                cfg.autoCorrectNonSmartPhrases)
+        val needsRewrite = shouldPostRewrite(
+            style = style,
+            mode = requestConfig.mode,
+            autoPhraseCleanup = cfg.autoCorrectNonSmartPhrases
+        )
 
         // FAST PATH: Live streaming dictation with no post-rewrite -> STOP INSTANTLY (0ms delay, no checkmark!)
         if (engine.supportsLiveInterim && !needsRewrite && hasLiveWords) {
@@ -436,6 +437,7 @@ class DictationForegroundService : Service() {
                     usdToInrRate = cfg.usdToInrRate
                 )
 
+                var rewriteFailureMsg: String? = null
                 val finalOutput = if (needsRewrite) {
                     val rewriteProvider = cfg.activeRewriteProvider()
                     val isLocalRewrite = rewriteProvider?.type == ApiProviderType.LOCAL_ON_DEVICE
@@ -444,7 +446,8 @@ class DictationForegroundService : Service() {
 
                     val rewriteReady = rewriteProvider != null && rewriteModel.isNotBlank() &&
                         (if (isLocalRewrite) app.localModels.isDownloaded(rewriteModel) else rewriteKey.isNotBlank())
-                    if (rewriteReady && rewriteProvider != null) {
+                    if (rewriteReady) {
+                        val providerNonNull = rewriteProvider!!
                         DictationBus.updateState(
                             DictationState.Processing(
                                 style = style,
@@ -453,7 +456,7 @@ class DictationForegroundService : Service() {
                         )
                         val rewriter = PhraseRewriteService(app.httpClient)
                         rewriter.rewriteWithUsage(
-                            provider = rewriteProvider,
+                            provider = providerNonNull,
                             apiKey = rewriteKey,
                             modelId = rewriteModel,
                             inputText = rawTranscript,
@@ -469,6 +472,8 @@ class DictationForegroundService : Service() {
                                 audioSeconds = 0.0,
                                 usdToInrRate = cfg.usdToInrRate
                             )
+                        }.onFailure { err ->
+                            rewriteFailureMsg = err.message ?: "Rewrite failed"
                         }.getOrNull()?.text?.ifBlank { rawTranscript } ?: rawTranscript
                     } else {
                         rawTranscript
@@ -495,6 +500,15 @@ class DictationForegroundService : Service() {
                         originalBeforeRewrite = if (didRewrite) rawTranscript else null
                     )
                 )
+                if (rewriteFailureMsg != null) {
+                    DictationBus.showFeedback(
+                        "Saved raw text (rewrite error: $rewriteFailureMsg)",
+                        isError = true,
+                        durationMs = 3500L
+                    )
+                } else {
+                    DictationBus.updateState(DictationState.Idle)
+                }
             } catch (e: Exception) {
                 DictationBus.showFeedback(e.message ?: "Dictation failed", isError = true)
             } finally {
@@ -775,6 +789,13 @@ class DictationForegroundService : Service() {
         private const val CHANNEL_ID = "voiceflow_dictation_channel"
         private const val NOTIFICATION_ID = 4102
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
+
+        internal fun shouldPostRewrite(
+            style: RefinementStyle,
+            mode: TranscriptionMode,
+            autoPhraseCleanup: Boolean
+        ): Boolean = style != RefinementStyle.NONE ||
+            (mode == TranscriptionMode.SMART && autoPhraseCleanup)
 
         const val ACTION_START_DICTATION = "com.voiceflow.app.action.START_DICTATION"
         const val ACTION_STOP_AND_INSERT = "com.voiceflow.app.action.STOP_AND_INSERT"

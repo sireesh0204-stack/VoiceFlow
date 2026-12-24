@@ -1,9 +1,12 @@
 package com.voiceflow.app
 
 import com.voiceflow.app.audio.WavEncoder
+import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.ScratchpadNote
+import com.voiceflow.app.data.TranscriptionMode
 import com.voiceflow.app.data.VoiceFlowBackupSerializer
 import com.voiceflow.app.data.VoiceFlowConfig
+import com.voiceflow.app.service.DictationForegroundService
 import com.voiceflow.app.service.DictationState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,5 +83,37 @@ class AudioDiagnosticsTest {
         val fromMd = VoiceFlowBackupSerializer.parseNotesBackupJson(md).getOrThrow()
         assertEquals(1, fromMd.size)
         assertEquals("Call dentist at 4:30 PM", fromMd[0].text)
+    }
+
+    @Test
+    fun shouldPostRewrite_runsForSmartModeWhenAutoPhraseCleanupEnabled() {
+        assertTrue(
+            DictationForegroundService.shouldPostRewrite(
+                style = RefinementStyle.NONE,
+                mode = TranscriptionMode.SMART,
+                autoPhraseCleanup = true
+            )
+        )
+        assertFalse(
+            DictationForegroundService.shouldPostRewrite(
+                style = RefinementStyle.NONE,
+                mode = TranscriptionMode.SMART,
+                autoPhraseCleanup = false
+            )
+        )
+        assertFalse(
+            DictationForegroundService.shouldPostRewrite(
+                style = RefinementStyle.NONE,
+                mode = TranscriptionMode.VERBATIM,
+                autoPhraseCleanup = true
+            )
+        )
+        assertTrue(
+            DictationForegroundService.shouldPostRewrite(
+                style = RefinementStyle.POLISH,
+                mode = TranscriptionMode.VERBATIM,
+                autoPhraseCleanup = false
+            )
+        )
     }
 }

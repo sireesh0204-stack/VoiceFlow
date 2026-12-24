@@ -1648,6 +1648,41 @@ fun VoiceFlowScreen(
                                         )
                                     }
                                 }
+
+                                Spacer(Modifier.height(12.dp))
+                                GlassHairlineDivider()
+                                Spacer(Modifier.height(10.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "When screen turns off (Notes)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = VoiceFlowTokens.SilverMuted,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CompactSmokedAction(
+                                            label = "Continue",
+                                            isAccent = !config.stopNoteOnScreenOff,
+                                            onClick = { app.settings.setStopNoteOnScreenOff(false) }
+                                        )
+                                        CompactSmokedAction(
+                                            label = "Stop & Save",
+                                            isAccent = config.stopNoteOnScreenOff,
+                                            onClick = { app.settings.setStopNoteOnScreenOff(true) }
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "While recording a note, screen dims instead of sleeping. Choose what happens if you lock the phone.",
+                                    fontSize = 10.5.sp,
+                                    color = VoiceFlowTokens.SilverSubtle
+                                )
                             }
 
                             // Permissions Checklist Card (matching Stitch Settings.html)
@@ -1881,12 +1916,18 @@ fun VoiceFlowScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text(
-                                        text = "Auto phrase cleanup",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = VoiceFlowTokens.OnSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Auto phrase cleanup",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = VoiceFlowTokens.OnSurface
+                                        )
+                                        Text(
+                                            text = "Polish every dictation & note with ${config.activeRewriteModelId.ifBlank { "your rewrite model" }} after stopping.",
+                                            fontSize = 10.5.sp,
+                                            color = VoiceFlowTokens.SilverSubtle
+                                        )
+                                    }
                                     Switch(
                                         checked = config.autoCorrectNonSmartPhrases,
                                         onCheckedChange = { app.settings.setAutoCorrectNonSmartPhrases(it) },

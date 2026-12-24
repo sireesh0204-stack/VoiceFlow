@@ -1,11 +1,14 @@
 package com.voiceflow.app.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -101,6 +104,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -421,6 +425,76 @@ private fun QuickScratchpadScreen(
     }
 
     val activeMic = isDictatingForPad
+    val hostWindow = (context as? Activity)?.window
+    var isScreenDimmed by remember { mutableStateOf(false) }
+    var touchWakeTick by remember { mutableStateOf(0) }
+    val currentActiveMic by rememberUpdatedState(activeMic)
+    val currentStopOnScreenOff by rememberUpdatedState(config.stopNoteOnScreenOff)
+
+    // Keep screen awake (and dim after 15s instead of sleeping) while recording a note
+    DisposableEffect(activeMic, hostWindow) {
+        if (activeMic) {
+            hostWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            hostWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            hostWindow?.let { w ->
+                val attrs = w.attributes
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = attrs
+            }
+            isScreenDimmed = false
+        }
+        onDispose {
+            hostWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            hostWindow?.let { w ->
+                val attrs = w.attributes
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = attrs
+            }
+            isScreenDimmed = false
+        }
+    }
+
+    LaunchedEffect(activeMic, touchWakeTick, hostWindow) {
+        hostWindow?.let { w ->
+            val attrs = w.attributes
+            attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            w.attributes = attrs
+        }
+        isScreenDimmed = false
+        if (activeMic) {
+            delay(15_000L)
+            isScreenDimmed = true
+            hostWindow?.let { w ->
+                val attrs = w.attributes
+                attrs.screenBrightness = 0.02f
+                w.attributes = attrs
+            }
+        }
+    }
+
+    // Listen for manual Power/Lock screen-off and obey Continue vs Stop & Save toggle
+    DisposableEffect(context) {
+        val screenOffReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF &&
+                    currentActiveMic &&
+                    currentStopOnScreenOff
+                ) {
+                    DictationForegroundService.stopAndInsert(context)
+                }
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            screenOffReceiver,
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            runCatching { context.unregisterReceiver(screenOffReceiver) }
+        }
+    }
 
     LaunchedEffect(activeMic) {
         if (!activeMic) {
@@ -808,6 +882,46 @@ private fun QuickScratchpadScreen(
                                 )
                             }
                         }
+
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(VoiceFlowTokens.SilverAccent.copy(alpha = 0.12f))
+                        )
+                        Spacer(Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "When screen turns off",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VoiceFlowTokens.SilverMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                ScreenOffModeChip(
+                                    label = "Continue",
+                                    selected = !config.stopNoteOnScreenOff,
+                                    onClick = { app.settings.setStopNoteOnScreenOff(false) }
+                                )
+                                ScreenOffModeChip(
+                                    label = "Stop & Save",
+                                    selected = config.stopNoteOnScreenOff,
+                                    onClick = { app.settings.setStopNoteOnScreenOff(true) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Screen stays dim while recording. Choose what happens if you press Power.",
+                            fontSize = 10.5.sp,
+                            color = VoiceFlowTokens.SilverSubtle
+                        )
                     }
                 }
             }
@@ -1211,6 +1325,7 @@ private fun QuickScratchpadScreen(
                             shape = CircleShape
                         )
                         .clickable {
+                            touchWakeTick++
                             if (activeMic) {
                                 DictationForegroundService.stopAndInsert(context)
                             } else {
@@ -1309,6 +1424,70 @@ private fun QuickScratchpadScreen(
                 }
             }
         }
+
+        // OLED dim veil while recording after 15s of inactivity (tap anywhere to brighten without stopping)
+        AnimatedVisibility(
+            visible = activeMic && isScreenDimmed,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable { touchWakeTick++ },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xD80D111A))
+                        .border(1.dp, VoiceFlowTokens.SilverAccent.copy(alpha = 0.22f), CircleShape)
+                        .padding(horizontal = 16.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = "Screen dimmed · Recording · Tap to brighten",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VoiceFlowTokens.SilverMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScreenOffModeChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(
+                if (selected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.85f)
+                else Color.White.copy(alpha = 0.065f)
+            )
+            .border(
+                1.dp,
+                if (selected) Color.White.copy(alpha = 0.28f)
+                else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
+                CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (selected) Color.White else VoiceFlowTokens.SilverMuted,
+            maxLines = 1
+        )
     }
 }
 
