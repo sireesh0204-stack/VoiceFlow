@@ -272,34 +272,40 @@ private fun ActionSheetScreen(
             ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 12.dp)
                 .navigationBarsPadding()
                 .shadow(24.dp, RoundedCornerShape(22.dp))
                 .clip(RoundedCornerShape(22.dp))
-                .background(
-                    when (palette.mode) {
-                        AppThemeMode.PITCH_BLACK -> Brush.linearGradient(
-                            colors = listOf(Color(0xF8060608), Color(0xF80B0B0F), Color(0xF8040406))
-                        )
-                        AppThemeMode.TITANIUM_GLASS -> Brush.linearGradient(
-                            colors = listOf(Color(0xEE232B3A), Color(0xEE1A212E), Color(0xEE151B26))
-                        )
-                        AppThemeMode.GRAPHITE -> Brush.linearGradient(
-                            colors = listOf(Color(0xF50A0D16), Color(0xF5111728), Color(0xF5080B14))
-                        )
-                    }
-                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            LiquidAmbientBackdrop(
+                enabled = true,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        when (palette.mode) {
+                            AppThemeMode.PITCH_BLACK -> Color(0xBA040406)
+                            AppThemeMode.TITANIUM_GLASS -> Color(0x78141B26)
+                            AppThemeMode.GRAPHITE -> Color(0x88080B12)
+                        }
+                    )
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -455,6 +461,7 @@ private fun ActionSheetScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -2,7 +2,6 @@ package com.voiceflow.app.ime
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,21 +12,19 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import android.view.Choreographer
+import android.view.View
 import android.widget.LinearLayout
-import com.voiceflow.app.R
 import com.voiceflow.app.data.AppThemeMode
 import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Vertical `LinearLayout` root for the VoiceFlow keyboard that draws the infinite zero-allocation
- * fluid Google-color aurora directly in `onDraw()` behind its children.
+ * Shared 120Hz zero-allocation grainy fluid gradient engine powering the VoiceFlow Main App,
+ * Voice Keyboard, Quick Notes/Scratchpad, and Action Sheet.
  *
- * Because it IS the `WRAP_CONTENT` root container, its measured height is strictly bounded by
- * `[topBar] + [deckHost] + [bottomDock] + [padding]` — it can never stretch full-screen in
- * immersive apps like Instagram Stories (unlike a `MATCH_PARENT` child `View` under `AT_MOST`).
+ * Automatically pauses its `Choreographer` loop when the window is not visible to avoid
+ * background battery drain, and keeps `WRAP_CONTENT` sizing safe for IME overlays.
  */
 class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
 
@@ -36,7 +33,8 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
     private var baseR: Float = 0.035f
     private var baseG: Float = 0.047f
     private var baseB: Float = 0.078f
-    private var themeEnergy: Float = 0.48f
+    private var themeEnergy: Float = 0.54f
+    private var intensityScale: Float = 1.0f
 
     private var originXFrac: Float = 0.50f
     private var originYFrac: Float = 0.86f
@@ -47,6 +45,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
     private var currentActive: Float = 0f
     private var phaseSec: Float = 0f
     private var isRunning: Boolean = false
+    private var windowVisible: Boolean = true
     private var frameLoopActive: Boolean = false
     private var lastFrameNanos: Long = 0L
 
@@ -57,48 +56,59 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
     }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val blobMatrix = Matrix()
 
     // Fallback Google-color blobs for API 26-32
     private val fallbackBlue = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(Color.argb(190, 37, 116, 241), Color.argb(80, 37, 116, 241), Color.argb(0, 37, 116, 241)),
+        intArrayOf(Color.argb(200, 37, 116, 241), Color.argb(86, 37, 116, 241), Color.argb(0, 37, 116, 241)),
         floatArrayOf(0f, 0.52f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackGreen = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(Color.argb(180, 22, 167, 93), Color.argb(72, 22, 167, 93), Color.argb(0, 22, 167, 93)),
+        intArrayOf(Color.argb(190, 22, 167, 93), Color.argb(78, 22, 167, 93), Color.argb(0, 22, 167, 93)),
         floatArrayOf(0f, 0.52f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackYellow = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(Color.argb(170, 244, 185, 17), Color.argb(65, 244, 185, 17), Color.argb(0, 244, 185, 17)),
+        intArrayOf(Color.argb(180, 244, 185, 17), Color.argb(72, 244, 185, 17), Color.argb(0, 244, 185, 17)),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackRed = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(Color.argb(175, 234, 65, 56), Color.argb(68, 125, 73, 235), Color.argb(0, 125, 73, 235)),
+        intArrayOf(Color.argb(185, 234, 65, 56), Color.argb(74, 125, 73, 235), Color.argb(0, 125, 73, 235)),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP
     )
+
+    // Multi-scale organic tiled film grain for API 26-32 fallback
     private val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        val size = 64
+        val size = 128
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val fine = IntArray(size * size)
         var seed = 0x517CC1B7L
-        val pixels = IntArray(size * size)
-        for (i in pixels.indices) {
+        for (i in fine.indices) {
             seed = seed * 6364136223846793005L + 1442695040888963407L
-            val lum = ((seed ushr 32) and 0xFFL).toInt()
-            pixels[i] = Color.argb(255, lum, lum, lum)
+            fine[i] = ((seed ushr 32) and 0xFFL).toInt()
+        }
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val rowOff = y * size
+            val coarseRow = (y / 2) * 2 * size
+            for (x in 0 until size) {
+                val f = fine[rowOff + x]
+                val c = fine[coarseRow + (x / 2) * 2]
+                val lum = (f * 62 + c * 38) / 100
+                pixels[rowOff + x] = Color.argb(255, lum, lum, lum)
+            }
         }
         bmp.setPixels(pixels, 0, size, 0, 0, size, size)
         shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        alpha = 18
+        alpha = 52
     }
 
     init {
@@ -106,20 +116,6 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
         setWillNotDraw(false)
         clipChildren = false
         clipToPadding = false
-        val rawTile = runCatching {
-            BitmapFactory.decodeResource(context.resources, R.drawable.bg_espresso_dotgrid_tile_3d)
-        }.getOrNull()
-        if (rawTile != null) {
-            val targetPx = (72f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(64)
-            val scaled = if (rawTile.width == targetPx && rawTile.height == targetPx) {
-                rawTile
-            } else {
-                Bitmap.createScaledBitmap(rawTile, targetPx, targetPx, true).also {
-                    if (it !== rawTile) rawTile.recycle()
-                }
-            }
-            tilePaint.shader = BitmapShader(scaled, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        }
         setThemeMode(AppThemeMode.GRAPHITE)
     }
 
@@ -131,13 +127,18 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
             AppThemeMode.TITANIUM_GLASS -> Color.parseColor("#161C27")
         }
         themeEnergy = when (mode) {
-            AppThemeMode.PITCH_BLACK -> 0.36f
-            AppThemeMode.GRAPHITE -> 0.48f
-            AppThemeMode.TITANIUM_GLASS -> 0.56f
+            AppThemeMode.PITCH_BLACK -> 0.24f
+            AppThemeMode.GRAPHITE -> 0.54f
+            AppThemeMode.TITANIUM_GLASS -> 0.62f
         }
         baseR = Color.red(baseColorInt) / 255f
         baseG = Color.green(baseColorInt) / 255f
         baseB = Color.blue(baseColorInt) / 255f
+        invalidate()
+    }
+
+    fun setIntensityScale(scale: Float) {
+        intensityScale = scale.coerceIn(0.2f, 1.3f)
         invalidate()
     }
 
@@ -162,7 +163,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!isRunning || !isAttachedToWindow) {
+            if (!isRunning || !isAttachedToWindow || !windowVisible) {
                 frameLoopActive = false
                 lastFrameNanos = 0L
                 return
@@ -175,7 +176,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
             lastFrameNanos = frameTimeNanos
 
             currentActive += (targetActive - currentActive) * (dt * 6f).coerceIn(0f, 1f)
-            val speed = 0.42f + 0.34f * currentActive
+            val speed = 0.50f + 0.38f * currentActive
             phaseSec = (phaseSec + dt * speed) % 10_000f
             invalidate()
             Choreographer.getInstance().postFrameCallback(this)
@@ -183,7 +184,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
     }
 
     private fun ensureLoop() {
-        if (isRunning && isAttachedToWindow && !frameLoopActive) {
+        if (isRunning && isAttachedToWindow && windowVisible && !frameLoopActive) {
             frameLoopActive = true
             lastFrameNanos = 0L
             Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -198,8 +199,19 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
         }
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == View.VISIBLE)
+        if (windowVisible) {
+            ensureLoop()
+        } else {
+            stopLoop()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        windowVisible = (windowVisibility == View.VISIBLE)
         ensureLoop()
     }
 
@@ -215,35 +227,35 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
 
         val ox = if (!originPxX.isNaN()) originPxX else w * originXFrac
         val oy = if (!originPxY.isNaN()) originPxY else h * originYFrac
-
-        if (tilePaint.shader != null) {
-            canvas.drawColor(baseColorInt)
-            canvas.drawRect(0f, 0f, w, h, tilePaint)
-        }
+        val effectiveEnergy = (themeEnergy * intensityScale).coerceIn(0.08f, 0.88f)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null) {
             agslShader.setFloatUniform("uSize", w, h)
             agslShader.setFloatUniform("uOrigin", ox, oy)
             agslShader.setFloatUniform("uTime", phaseSec)
             agslShader.setFloatUniform("uActive", currentActive)
-            agslShader.setFloatUniform("uThemeEnergy", themeEnergy)
+            agslShader.setFloatUniform("uThemeEnergy", effectiveEnergy)
             agslShader.setFloatUniform("uBaseColor", baseR, baseG, baseB)
             paint.shader = agslShader
-            paint.alpha = if (tilePaint.shader != null) 155 else 255
-            canvas.drawRect(0f, 0f, w, h, paint)
             paint.alpha = 255
+            canvas.drawRect(0f, 0f, w, h, paint)
         } else {
-            val layer = if (tilePaint.shader != null) canvas.saveLayerAlpha(0f, 0f, w, h, 155) else -1
-            drawFallbackAurora(canvas, w, h, ox, oy)
-            if (layer >= 0) canvas.restoreToCount(layer)
+            drawFallbackAurora(canvas, w, h, ox, oy, effectiveEnergy)
         }
     }
 
-    private fun drawFallbackAurora(canvas: Canvas, w: Float, h: Float, ox: Float, oy: Float) {
+    private fun drawFallbackAurora(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        ox: Float,
+        oy: Float,
+        effectiveEnergy: Float
+    ) {
         canvas.drawColor(baseColorInt)
         val t = phaseSec
-        val spreadR = max(w, h) * 1.10f
-        val energy = (themeEnergy + 0.16f * currentActive).coerceIn(0f, 0.85f)
+        val spreadR = max(w, h) * 1.12f
+        val energy = (effectiveEnergy + 0.16f * currentActive).coerceIn(0f, 0.90f)
 
         val cycle = t * 0.34
         val wBlue = ((0.5 + 0.5 * sin(cycle)).toFloat().coerceIn(0.28f, 1f)) * energy
@@ -258,7 +270,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
         blobMatrix.postTranslate(x1, y1)
         fallbackBlue.setLocalMatrix(blobMatrix)
         blobPaint.shader = fallbackBlue
-        blobPaint.alpha = (255 * wBlue).toInt().coerceIn(0, 225)
+        blobPaint.alpha = (255 * wBlue).toInt().coerceIn(0, 228)
         canvas.drawCircle(x1, y1, r1, blobPaint)
 
         val r2 = spreadR * 0.74f
@@ -268,7 +280,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
         blobMatrix.postTranslate(x2, y2)
         fallbackGreen.setLocalMatrix(blobMatrix)
         blobPaint.shader = fallbackGreen
-        blobPaint.alpha = (255 * wGreen).toInt().coerceIn(0, 215)
+        blobPaint.alpha = (255 * wGreen).toInt().coerceIn(0, 220)
         canvas.drawCircle(x2, y2, r2, blobPaint)
 
         val r3 = spreadR * 0.70f
@@ -278,7 +290,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
         blobMatrix.postTranslate(x3, y3)
         fallbackYellow.setLocalMatrix(blobMatrix)
         blobPaint.shader = fallbackYellow
-        blobPaint.alpha = (255 * wYellow).toInt().coerceIn(0, 200)
+        blobPaint.alpha = (255 * wYellow).toInt().coerceIn(0, 205)
         canvas.drawCircle(x3, y3, r3, blobPaint)
 
         val r4 = spreadR * 0.72f
@@ -288,7 +300,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
         blobMatrix.postTranslate(x4, y4)
         fallbackRed.setLocalMatrix(blobMatrix)
         blobPaint.shader = fallbackRed
-        blobPaint.alpha = (255 * wRed).toInt().coerceIn(0, 205)
+        blobPaint.alpha = (255 * wRed).toInt().coerceIn(0, 210)
         canvas.drawCircle(x4, y4, r4, blobPaint)
 
         blobPaint.alpha = 255
@@ -334,8 +346,8 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
                 float2 delta = fragCoord - uOrigin;
                 float dist = length(delta / max(safeSize, float2(1.0)));
 
-                // Soft focal lift near the mic pill while keeping 100% edge-to-edge coverage
-                float focalLift = 0.78 + 0.32 * exp(-dist * 1.45);
+                // Soft focal lift near the origin while keeping 100% edge-to-edge coverage
+                float focalLift = 0.80 + 0.32 * exp(-dist * 1.45);
 
                 float t = uTime;
                 float2 q = p;
@@ -347,7 +359,7 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
                 half3 c2 = googlePalette(cycle + 1.35);
                 half3 c3 = googlePalette(cycle + 2.70);
 
-                // Infinite outward flow wave radiating continuously from the mic pill across the whole keyboard
+                // Infinite outward flow wave radiating continuously across the whole canvas
                 float wave = 0.5 + 0.5 * sin(dist * 4.5 - t * 1.6);
 
                 float2 p1 = float2(aspect * 0.72 * sin(t * 0.44), 0.70 * cos(t * 0.59));
@@ -359,17 +371,19 @@ class AuroraKeyboardRootLayout(context: Context) : LinearLayout(context) {
                 float b3 = exp(-dot(q - p3, q - p3) * 0.72);
 
                 half3 aurora = half3(uBaseColor);
-                aurora = mix(aurora, c1, clamp(b1 * 0.90, 0.0, 1.0));
-                aurora = mix(aurora, c2, clamp(b2 * 0.80, 0.0, 1.0));
-                aurora = mix(aurora, c3, clamp(b3 * 0.62, 0.0, 1.0));
-                aurora += c1 * half(wave * 0.085);
+                aurora = mix(aurora, c1, clamp(b1 * 0.92, 0.0, 1.0));
+                aurora = mix(aurora, c2, clamp(b2 * 0.82, 0.0, 1.0));
+                aurora = mix(aurora, c3, clamp(b3 * 0.65, 0.0, 1.0));
+                aurora += c1 * half(wave * 0.095);
 
                 float energy = (uThemeEnergy + 0.16 * uActive) * focalLift;
-                half3 col = mix(half3(uBaseColor), aurora, clamp(energy, 0.0, 0.86));
+                half3 col = mix(half3(uBaseColor), aurora, clamp(energy, 0.0, 0.88));
 
-                // Fine anti-banded film grain across 100% of the keyboard
+                // Rich dual-scale organic film grain across 100% of the canvas
                 float fine = grainHash(floor(fragCoord * 0.85)) - 0.5;
-                col += half3(fine) * half(0.040);
+                float soft = grainHash(floor(fragCoord * 0.42) + 17.3) - 0.5;
+                float grain = fine * 0.62 + soft * 0.38;
+                col += half3(grain) * half(0.095 + 0.035 * clamp(energy, 0.0, 1.0));
 
                 return half4(clamp(col, 0.0, 1.0), 1.0);
             }

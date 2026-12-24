@@ -1,7 +1,5 @@
 package com.voiceflow.app.ui
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -21,30 +19,23 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageShader
-import androidx.compose.ui.graphics.ShaderBrush
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.voiceflow.app.R
+import androidx.compose.ui.viewinterop.AndroidView
 import com.voiceflow.app.data.AppThemeMode
-import kotlin.math.roundToInt
+import com.voiceflow.app.ime.AuroraKeyboardRootLayout
 
 /**
  * VoiceFlow "Prismatic Smoked Graphite" Liquid Glass Design Tokens
@@ -418,99 +409,51 @@ fun VoiceFlowTheme(
  * Multi-point ambient light mesh adapted to the active theme (Pitch Black / Graphite / Titanium Glass).
  * Uses drawWithCache so all radial GPU shaders are allocated once per screen size/theme (0 allocs/frame).
  */
+/**
+ * Live 120Hz dual-scale grainy fluid gradient backdrop shared across the whole app
+ * (Main App, Voice Keyboard, Quick Notes, and Action Sheet).
+ */
 @Composable
 fun LiquidAmbientBackdrop(
     enabled: Boolean,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalVoiceFlowPalette.current
-    val context = LocalContext.current
-    val rawTileBitmap = remember(context) {
-        runCatching {
-            BitmapFactory.decodeResource(context.resources, R.drawable.bg_espresso_dotgrid_tile_3d)
-        }.getOrNull()
+    val veilColor = when (palette.mode) {
+        AppThemeMode.PITCH_BLACK -> Color(0x52000000)
+        AppThemeMode.GRAPHITE -> Color(0x2E07090F)
+        AppThemeMode.TITANIUM_GLASS -> Color(0x200C1018)
     }
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .drawWithCache {
-                val scale = (if (enabled) 1f else 0.52f) * palette.ambientAlphaScale
-                val maxDim = size.maxDimension.coerceAtLeast(1f)
-                val tileTargetPx = 72.dp.toPx().roundToInt().coerceAtLeast(64)
-                val tileBrush = rawTileBitmap?.let { src ->
-                    val scaled = if (src.width == tileTargetPx && src.height == tileTargetPx) {
-                        src
-                    } else {
-                        Bitmap.createScaledBitmap(src, tileTargetPx, tileTargetPx, true)
-                    }
-                    ShaderBrush(
-                        ImageShader(
-                            image = scaled.asImageBitmap(),
-                            tileModeX = TileMode.Repeated,
-                            tileModeY = TileMode.Repeated
-                        )
-                    )
-                }
-                val vignetteBrush = Brush.radialGradient(
-                    0.0f to Color.Transparent,
-                    0.56f to Color(0x280A0807),
-                    1.0f to Color(0x9E080706),
-                    center = Offset(size.width * 0.36f, size.height * 0.28f),
-                    radius = maxDim * 0.90f
-                )
-                val titaniumGlaze = Brush.radialGradient(
-                    0.0f to Color(0x78141B27),
-                    1.0f to Color(0x9E0B0F17),
-                    center = Offset(size.width * 0.34f, size.height * 0.24f),
-                    radius = maxDim * 0.88f
-                )
-                val c1 = Offset(size.width * 0.18f, size.height * 0.14f)
-                val r1 = maxDim * 0.44f
-                val b1 = Brush.radialGradient(
-                    colors = listOf(palette.ambientColors[0].copy(alpha = (0.11f * scale).coerceAtMost(0.32f)), Color.Transparent),
-                    center = c1,
-                    radius = r1
-                )
-                val c2 = Offset(size.width * 0.86f, size.height * 0.32f)
-                val r2 = maxDim * 0.46f
-                val b2 = Brush.radialGradient(
-                    colors = listOf(palette.ambientColors[1].copy(alpha = (0.09f * scale).coerceAtMost(0.28f)), Color.Transparent),
-                    center = c2,
-                    radius = r2
-                )
-                val c3 = Offset(size.width * 0.30f, size.height * 0.78f)
-                val r3 = maxDim * 0.48f
-                val b3 = Brush.radialGradient(
-                    colors = listOf(palette.ambientColors[2].copy(alpha = (0.07f * scale).coerceAtMost(0.24f)), Color.Transparent),
-                    center = c3,
-                    radius = r3
-                )
-                val c4 = Offset(size.width * 0.75f, size.height * 0.88f)
-                val r4 = maxDim * 0.40f
-                val b4 = Brush.radialGradient(
-                    colors = listOf(palette.ambientColors[3].copy(alpha = (0.06f * scale).coerceAtMost(0.22f)), Color.Transparent),
-                    center = c4,
-                    radius = r4
-                )
-                onDrawBehind {
-                    drawRect(palette.canvasBase)
-                    if (tileBrush != null) {
-                        drawRect(tileBrush)
-                    }
-                    when (palette.mode) {
-                        AppThemeMode.PITCH_BLACK -> drawRect(Color(0xD8000000))
-                        AppThemeMode.GRAPHITE -> drawRect(vignetteBrush)
-                        AppThemeMode.TITANIUM_GLASS -> drawRect(titaniumGlaze)
-                    }
-                    if (scale > 0.01f) {
-                        drawCircle(brush = b1, center = c1, radius = r1)
-                        drawCircle(brush = b2, center = c2, radius = r2)
-                        drawCircle(brush = b3, center = c3, radius = r3)
-                        drawCircle(brush = b4, center = c4, radius = r4)
+    Box(modifier = modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                AuroraKeyboardRootLayout(ctx).apply {
+                    setThemeMode(palette.mode)
+                    setActive(enabled)
+                    setIntensityScale(0.88f)
+                    setRunning(true)
+                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                        setOriginPx(v.width * 0.50f, v.height * 0.24f)
                     }
                 }
+            },
+            update = { view ->
+                view.setThemeMode(palette.mode)
+                view.setActive(enabled)
+                view.setIntensityScale(0.88f)
+                view.setRunning(true)
+            },
+            onRelease = { view ->
+                view.setRunning(false)
             }
-    )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(veilColor)
+        )
+    }
 }
 
 /**

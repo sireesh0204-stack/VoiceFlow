@@ -24,6 +24,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PersistableBundle
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
@@ -245,6 +246,7 @@ private fun QuickScratchpadScreen(
     var projectNameInput by remember { mutableStateOf("") }
 
     var isDictatingForPad by remember { mutableStateOf(false) }
+    var sawActiveStateForPad by remember { mutableStateOf(false) }
     var didAutoStart by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
     var convertingId by remember { mutableStateOf<String?>(null) }
@@ -273,10 +275,16 @@ private fun QuickScratchpadScreen(
     }
 
     fun beginVoiceNote() {
-        if (DictationBus.isSessionActive()) return
+        if (DictationBus.isSessionActive()) {
+            if (isDictatingForPad) return
+            // Clear stale session left behind by another surface instead of silently ignoring the tap
+            DictationForegroundService.cancel(context)
+            DictationBus.updateState(DictationState.Idle)
+        }
         showTypeSheet = false
         editingNoteId = null
         DictationBus.externalCaptureActive = true
+        sawActiveStateForPad = false
         isDictatingForPad = true
         draftText = ""
         val started = DictationForegroundService.startDictation(
@@ -286,6 +294,7 @@ private fun QuickScratchpadScreen(
         )
         if (!started) {
             isDictatingForPad = false
+            sawActiveStateForPad = false
             DictationBus.externalCaptureActive = false
             val msg = (DictationBus.state.value as? DictationState.Feedback)?.message
                 ?: "Could not start dictation"
@@ -409,6 +418,7 @@ private fun QuickScratchpadScreen(
                 is LiveBoxCommand.UpdateLiveText -> draftText = cmd.text
                 is LiveBoxCommand.CommitFinalText -> {
                     isDictatingForPad = false
+                    sawActiveStateForPad = false
                     DictationBus.externalCaptureActive = false
                     val clean = cmd.text.trim()
                     if (clean.isNotEmpty()) {
@@ -426,6 +436,7 @@ private fun QuickScratchpadScreen(
                 }
                 is LiveBoxCommand.RevertBaseline -> {
                     isDictatingForPad = false
+                    sawActiveStateForPad = false
                     DictationBus.externalCaptureActive = false
                     draftText = ""
                 }
@@ -435,12 +446,25 @@ private fun QuickScratchpadScreen(
     }
 
     LaunchedEffect(dictationState) {
-        if (dictationState is DictationState.Feedback && isDictatingForPad) {
-            val fb = dictationState as DictationState.Feedback
-            if (fb.isError) {
+        if (!isDictatingForPad) return@LaunchedEffect
+        when (val st = dictationState) {
+            is DictationState.Connecting,
+            is DictationState.Listening,
+            is DictationState.Processing -> {
+                sawActiveStateForPad = true
+            }
+            is DictationState.Feedback -> {
                 isDictatingForPad = false
+                sawActiveStateForPad = false
                 DictationBus.externalCaptureActive = false
-                showStatus(fb.message, isError = true)
+                showStatus(st.message, isError = st.isError)
+            }
+            DictationState.Idle -> {
+                if (sawActiveStateForPad) {
+                    isDictatingForPad = false
+                    sawActiveStateForPad = false
+                    DictationBus.externalCaptureActive = false
+                }
             }
         }
     }
@@ -1390,6 +1414,7 @@ private fun QuickScratchpadScreen(
                             if (activeMic) {
                                 DictationForegroundService.cancel(context)
                                 isDictatingForPad = false
+                                sawActiveStateForPad = false
                                 DictationBus.externalCaptureActive = false
                                 draftText = ""
                                 showTypeSheet = true
@@ -1432,34 +1457,22 @@ private fun QuickScratchpadScreen(
                                 VoiceFlowTokens.SilverAccent.copy(alpha = 0.22f)
                             },
                             shape = CircleShape
-                        )
-                        .clickable {
-                            touchWakeTick++
-                            if (activeMic) {
-                                DictationForegroundService.stopAndInsert(context)
-                            } else {
-                                val hasMic = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (hasMic) {
-                                    beginVoiceNote()
-                                } else {
-                                    micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                }
-                            }
-                        },
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             FluidAuroraPillView(ctx).apply {
+                                isClickable = false
+                                isFocusable = false
                                 setActive(activeMic)
                                 setRunning(true)
                             }
                         },
                         update = { view ->
+                            view.isClickable = false
+                            view.isFocusable = false
                             view.setActive(activeMic)
                             view.setRunning(true)
                         },
@@ -1467,23 +1480,52 @@ private fun QuickScratchpadScreen(
                             view.setRunning(false)
                         }
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    // Top Compose click overlay so AndroidView never intercepts taps
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable {
+                                touchWakeTick++
+                                if (activeMic) {
+                                    if (!DictationBus.isSessionActive()) {
+                                        isDictatingForPad = false
+                                        sawActiveStateForPad = false
+                                        DictationBus.externalCaptureActive = false
+                                    } else {
+                                        DictationForegroundService.stopAndInsert(context)
+                                    }
+                                } else {
+                                    val hasMic = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (hasMic) {
+                                        beginVoiceNote()
+                                    } else {
+                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (activeMic) "Stop & Save" else "Speak Note",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (activeMic) "Stop & Save" else "Speak Note",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
@@ -1496,6 +1538,7 @@ private fun QuickScratchpadScreen(
                             .clickable {
                                 DictationForegroundService.cancel(context)
                                 isDictatingForPad = false
+                                sawActiveStateForPad = false
                                 DictationBus.externalCaptureActive = false
                                 draftText = ""
                                 showStatus("Cancelled")
@@ -1935,6 +1978,10 @@ private fun formatNoteRelativeTime(epochMs: Long): String {
  * and gently accelerates while recording.
  */
 private class FluidAuroraPillView(context: Context) : View(context) {
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
 
     private var targetActive: Float = 0f
     private var currentActive: Float = 0f
