@@ -54,7 +54,8 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         inputText: String,
         style: RefinementStyle,
         customVocabulary: List<String> = emptyList(),
-        effort: ThinkingEffort = ThinkingEffort.AUTO
+        effort: ThinkingEffort = ThinkingEffort.AUTO,
+        obsidianProjectLinkMode: Boolean = false
     ): Result<String> = rewriteWithUsage(
         provider = provider,
         apiKey = apiKey,
@@ -62,7 +63,8 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         inputText = inputText,
         style = style,
         customVocabulary = customVocabulary,
-        effort = effort
+        effort = effort,
+        obsidianProjectLinkMode = obsidianProjectLinkMode
     ).map { it.text }
 
     suspend fun rewriteWithUsage(
@@ -72,7 +74,8 @@ class PhraseRewriteService(private val client: OkHttpClient) {
         inputText: String,
         style: RefinementStyle,
         customVocabulary: List<String> = emptyList(),
-        effort: ThinkingEffort = ThinkingEffort.AUTO
+        effort: ThinkingEffort = ThinkingEffort.AUTO,
+        obsidianProjectLinkMode: Boolean = false
     ): Result<RewriteOutcome> = withContext(Dispatchers.IO) {
         val cleaned = inputText.trim()
         if (cleaned.isEmpty()) return@withContext Result.success(RewriteOutcome(""))
@@ -81,7 +84,7 @@ class PhraseRewriteService(private val client: OkHttpClient) {
                 IllegalStateException("Select a rewrite model in VoiceFlow settings.")
             )
         }
-        val systemPrompt = buildSystemPrompt(style, customVocabulary)
+        val systemPrompt = buildSystemPrompt(style, customVocabulary, obsidianProjectLinkMode)
         return@withContext executeRawPrompt(
             provider = provider,
             apiKey = apiKey,
@@ -628,21 +631,36 @@ class PhraseRewriteService(private val client: OkHttpClient) {
             }
         }
 
-        fun buildSystemPrompt(style: RefinementStyle, customVocabulary: List<String>): String {
+        fun buildSystemPrompt(
+            style: RefinementStyle,
+            customVocabulary: List<String>,
+            obsidianProjectLinkMode: Boolean = false
+        ): String {
             val vocabLine = if (customVocabulary.isNotEmpty()) {
                 "\nPreserve these exact spellings/terms if applicable: ${customVocabulary.take(100).joinToString(", ")}."
             } else {
                 ""
             }
+            val obsidianClause = if (obsidianProjectLinkMode) {
+                """
+
+                Obsidian project-link rule (Notes):
+                - If the speaker starts the note by stating a project name (e.g., "the project is X", "this is for X", "for project X", "project X"), extract the clean project name, place [[Project Name]] on the very first line, then a newline, then the polished note body (remove the spoken intro phrase like "the project is" or "this is for").
+                - Preserve [[Project Name]] double brackets verbatim (they are Obsidian wikilinks, not markdown).
+                - If the speaker does NOT mention any project name, do NOT invent or add [[...]]; output only the polished note body.
+                """.trimIndent().let { "\n$it" }
+            } else {
+                ""
+            }
             return """
                 You are an instant voice-dictation editor embedded in a mobile keyboard.
-                Task: ${style.rewriteInstruction}$vocabLine
+                Task: ${style.rewriteInstruction}$vocabLine$obsidianClause
                 Strict output rules:
                 - Sound like a real human typing on their phone, never like an AI assistant.
                 - NEVER use em-dashes (—), en-dashes (–), or double hyphens (--). Use normal commas, periods, or simple short sentences instead.
                 - Avoid robotic clichés (e.g., "certainly", "furthermore", "additionally", "delve", "leverage", "kindly be advised").
                 - Keep the same language as the input unless the input mixes languages naturally.
-                - Output ONLY the final ready-to-send text: no quotes, no markdown, no labels, no preamble.
+                - Output ONLY the final ready-to-send text: no quotes, no markdown fences, no labels, no preamble.
             """.trimIndent()
         }
 

@@ -41,6 +41,7 @@ import com.voiceflow.app.data.AppThemeMode
 import com.voiceflow.app.data.ClipboardClip
 import com.voiceflow.app.data.KeyboardHeightMode
 import com.voiceflow.app.data.KeyboardPillId
+import com.voiceflow.app.data.ObsidianProjectLinkFormatter
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.SavedSnippet
 import com.voiceflow.app.data.ScratchpadNote
@@ -1093,7 +1094,11 @@ class VoiceFlowImeService : InputMethodService() {
         voiceCaptureTarget = VoiceCaptureTarget.SCRATCHPAD
         captureSessionPending = true
         scratchpadLiveDraft = ""
-        val started = DictationForegroundService.startDictation(this, RefinementStyle.NONE)
+        val started = DictationForegroundService.startDictation(
+            this,
+            RefinementStyle.NONE,
+            forNotes = true
+        )
         if (started) {
             showDeckToast("Listening for Scratchpad...", isError = false, durationMs = 1200L)
         } else {
@@ -2571,6 +2576,8 @@ class VoiceFlowImeService : InputMethodService() {
     private fun buildScratchpadNoteCard(note: ScratchpadNote): View {
         val palette = themePalette()
         val isConverting = note.id in scratchpadConvertingIds
+        val needsProject = VoiceFlowApp.instance.settings.current.obsidianProjectLinksEnabled &&
+            !ObsidianProjectLinkFormatter.hasProjectWikilink(note.text)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(11f), dp(9f), dp(11f), dp(9f))
@@ -2598,6 +2605,24 @@ class VoiceFlowImeService : InputMethodService() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6f) }
+        }
+        if (needsProject) {
+            row.addView(
+                TextView(this).apply {
+                    text = "!"
+                    setTextColor(Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                    setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#EF4444"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                        rightMargin = dp(6f)
+                    }
+                }
+            )
         }
         row.addView(makeTinyTagBtn(if (isConverting) "..." else "☐ Checklist", Color.parseColor("#C2A96B")) {
             if (!isConverting) convertScratchpadNoteToChecklist(note)
@@ -2745,8 +2770,18 @@ class VoiceFlowImeService : InputMethodService() {
                         VoiceCaptureTarget.SCRATCHPAD -> {
                             scratchpadLiveDraft = ""
                             if (cmd.text.isNotBlank()) {
-                                VoiceFlowApp.instance.scratchpad.addNote(cmd.text)
-                                showDeckToast("Saved to Scratchpad", isError = false, durationMs = 1200L)
+                                val settings = VoiceFlowApp.instance.settings.current
+                                val finalNote = if (settings.obsidianProjectLinksEnabled) {
+                                    ObsidianProjectLinkFormatter.formatNote(cmd.text)
+                                } else {
+                                    cmd.text
+                                }
+                                VoiceFlowApp.instance.scratchpad.addNote(finalNote)
+                                if (settings.obsidianProjectLinksEnabled && !ObsidianProjectLinkFormatter.hasProjectWikilink(finalNote)) {
+                                    showDeckToast("! Saved — missing [[Project]] link", isError = true, durationMs = 3000L)
+                                } else {
+                                    showDeckToast("Saved to Scratchpad", isError = false, durationMs = 1200L)
+                                }
                             }
                         }
                         VoiceCaptureTarget.SNIPPET_DRAFT -> {

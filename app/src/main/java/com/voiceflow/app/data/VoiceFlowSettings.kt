@@ -39,7 +39,8 @@ data class VoiceFlowConfig(
     val lastLocalSyncEpochMs: Long = 0L,
     val lastDriveSyncEpochMs: Long = 0L,
     val lastDriveBackupEpochMs: Long = 0L,
-    val stopNoteOnScreenOff: Boolean = false
+    val stopNoteOnScreenOff: Boolean = false,
+    val obsidianProjectLinksEnabled: Boolean = true
 ) {
     fun activeVoiceProvider(): ApiProviderProfile? =
         providers.firstOrNull { it.id == activeVoiceProviderId } ?: providers.firstOrNull()
@@ -177,6 +178,10 @@ class VoiceFlowSettings(private val appContext: Context) {
 
     fun setStopNoteOnScreenOff(stopOnOff: Boolean) {
         update { it.copy(stopNoteOnScreenOff = stopOnOff) }
+    }
+
+    fun setObsidianProjectLinksEnabled(enabled: Boolean) {
+        update { it.copy(obsidianProjectLinksEnabled = enabled) }
     }
 
     fun setUseDifferentRewriteProvider(enabled: Boolean) {
@@ -445,7 +450,8 @@ class VoiceFlowSettings(private val appContext: Context) {
             lastLocalSyncEpochMs = prefs.getLong(KEY_LAST_LOCAL_SYNC_MS, 0L),
             lastDriveSyncEpochMs = prefs.getLong(KEY_LAST_DRIVE_SYNC_MS, 0L),
             lastDriveBackupEpochMs = prefs.getLong(KEY_LAST_DRIVE_BACKUP_MS, 0L),
-            stopNoteOnScreenOff = prefs.getBoolean(KEY_STOP_NOTE_ON_SCREEN_OFF, false)
+            stopNoteOnScreenOff = prefs.getBoolean(KEY_STOP_NOTE_ON_SCREEN_OFF, false),
+            obsidianProjectLinksEnabled = prefs.getBoolean(KEY_OBSIDIAN_PROJECT_LINKS, true)
         )
     }
 
@@ -485,6 +491,7 @@ class VoiceFlowSettings(private val appContext: Context) {
             .putLong(KEY_LAST_DRIVE_SYNC_MS, config.lastDriveSyncEpochMs)
             .putLong(KEY_LAST_DRIVE_BACKUP_MS, config.lastDriveBackupEpochMs)
             .putBoolean(KEY_STOP_NOTE_ON_SCREEN_OFF, config.stopNoteOnScreenOff)
+            .putBoolean(KEY_OBSIDIAN_PROJECT_LINKS, config.obsidianProjectLinksEnabled)
             .apply()
     }
 
@@ -525,5 +532,6 @@ class VoiceFlowSettings(private val appContext: Context) {
         private const val KEY_LAST_DRIVE_SYNC_MS = "last_drive_sync_ms"
         private const val KEY_LAST_DRIVE_BACKUP_MS = "last_drive_backup_ms"
         private const val KEY_STOP_NOTE_ON_SCREEN_OFF = "stop_note_on_screen_off"
+        private const val KEY_OBSIDIAN_PROJECT_LINKS = "obsidian_project_links_enabled"
     }
 }

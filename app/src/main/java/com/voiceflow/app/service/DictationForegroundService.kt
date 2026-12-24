@@ -20,6 +20,7 @@ import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.audio.PcmAudioRecorder
 import com.voiceflow.app.data.ApiProviderType
+import com.voiceflow.app.data.ObsidianProjectLinkFormatter
 import com.voiceflow.app.data.OfflineMacroExpander
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.TranscriptionMode
@@ -60,6 +61,9 @@ class DictationForegroundService : Service() {
     @Volatile
     private var activeStyle: RefinementStyle = RefinementStyle.NONE
 
+    @Volatile
+    private var activeForNotes: Boolean = false
+
     private var latestInterim: String = ""
     private var latestFinal: String = ""
     private var latestAmplitude: Float = 0f
@@ -83,7 +87,8 @@ class DictationForegroundService : Service() {
             ACTION_START_DICTATION -> {
                 val styleName = intent.getStringExtra(EXTRA_STYLE) ?: RefinementStyle.NONE.name
                 val style = runCatching { RefinementStyle.valueOf(styleName) }.getOrDefault(RefinementStyle.NONE)
-                startDictation(style)
+                val forNotes = intent.getBooleanExtra(EXTRA_FOR_NOTES, false)
+                startDictation(style, forNotes)
             }
             ACTION_STOP_AND_INSERT -> {
                 val overrideName = intent.getStringExtra(EXTRA_STYLE)
@@ -124,7 +129,7 @@ class DictationForegroundService : Service() {
         onTimeout(startId)
     }
 
-    private fun startDictation(style: RefinementStyle) {
+    private fun startDictation(style: RefinementStyle, forNotes: Boolean = false) {
         val hasMic = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.RECORD_AUDIO
@@ -167,6 +172,7 @@ class DictationForegroundService : Service() {
         stopCurrentCaptureOnly()
         DictationBus.clearUndoWindow()
         activeStyle = style
+        activeForNotes = forNotes
         latestInterim = ""
         latestFinal = ""
         latestAmplitude = 0f
@@ -333,6 +339,7 @@ class DictationForegroundService : Service() {
         if (overrideStyle != null && overrideStyle != RefinementStyle.NONE) {
             activeStyle = overrideStyle
         }
+        val isNoteSession = activeForNotes
         val style = activeStyle
         val app = VoiceFlowApp.instance
         val cfg = app.settings.current
@@ -359,7 +366,12 @@ class DictationForegroundService : Service() {
                 audioSeconds = capturedAudioSec,
                 usdToInrRate = cfg.usdToInrRate
             )
-            val expandedText = OfflineMacroExpander.expand(liveBestText, app.snippets.snippets.value)
+            val macroExpanded = OfflineMacroExpander.expand(liveBestText, app.snippets.snippets.value)
+            val expandedText = if (activeForNotes && cfg.obsidianProjectLinksEnabled) {
+                ObsidianProjectLinkFormatter.formatNote(macroExpanded)
+            } else {
+                macroExpanded
+            }
             app.history.record(
                 text = expandedText,
                 style = style,
@@ -462,7 +474,8 @@ class DictationForegroundService : Service() {
                             inputText = rawTranscript,
                             style = style,
                             customVocabulary = cfg.customVocabulary,
-                            effort = cfg.rewriteThinkingEffort
+                            effort = cfg.rewriteThinkingEffort,
+                            obsidianProjectLinkMode = isNoteSession && cfg.obsidianProjectLinksEnabled
                         ).onSuccess { outcome ->
                             app.usageStats.recordCall(
                                 callType = UsageCallType.REWRITE,
@@ -484,7 +497,12 @@ class DictationForegroundService : Service() {
 
                 val didRewrite = style != RefinementStyle.NONE ||
                     (needsRewrite && finalOutput != rawTranscript)
-                val expandedFinal = OfflineMacroExpander.expand(finalOutput, app.snippets.snippets.value)
+                val macroExpanded = OfflineMacroExpander.expand(finalOutput, app.snippets.snippets.value)
+                val expandedFinal = if (isNoteSession && cfg.obsidianProjectLinksEnabled) {
+                    ObsidianProjectLinkFormatter.formatNote(macroExpanded)
+                } else {
+                    macroExpanded
+                }
                 app.history.record(
                     text = expandedFinal,
                     style = style,
@@ -695,6 +713,7 @@ class DictationForegroundService : Service() {
         sessionNonZeroChunks = 0
         sessionMaxPeak = 0
         sessionMicSilenced = false
+        activeForNotes = false
         recorder.stop()
         val eng = activeEngine
         activeEngine = null
@@ -804,6 +823,7 @@ class DictationForegroundService : Service() {
         const val ACTION_SUMMARIZE_TEXT = "com.voiceflow.app.action.SUMMARIZE_TEXT"
 
         const val EXTRA_STYLE = "extra_style"
+        const val EXTRA_FOR_NOTES = "extra_for_notes"
         const val EXTRA_EXISTING_TEXT = "extra_existing_text"
         const val EXTRA_SOURCE_LABEL = "extra_source_label"
         const val EXTRA_PAGE_URL = "extra_page_url"
@@ -813,7 +833,11 @@ class DictationForegroundService : Service() {
          * to prevent `ForegroundServiceDidNotStartInTimeException` crashes on unconfigured devices.
          * Returns `true` if the capture service was dispatched, `false` if pre-flight or start failed.
          */
-        fun startDictation(context: Context, style: RefinementStyle = RefinementStyle.NONE): Boolean {
+        fun startDictation(
+            context: Context,
+            style: RefinementStyle = RefinementStyle.NONE,
+            forNotes: Boolean = false
+        ): Boolean {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 DictationBus.showFeedback("Grant Microphone permission in VoiceFlow", isError = true)
                 return false
@@ -835,6 +859,7 @@ class DictationForegroundService : Service() {
             val intent = Intent(context, DictationForegroundService::class.java).apply {
                 action = ACTION_START_DICTATION
                 putExtra(EXTRA_STYLE, style.name)
+                if (forNotes) putExtra(EXTRA_FOR_NOTES, true)
             }
             val fgResult = runCatching { ContextCompat.startForegroundService(context, intent) }
             if (fgResult.isSuccess) return true

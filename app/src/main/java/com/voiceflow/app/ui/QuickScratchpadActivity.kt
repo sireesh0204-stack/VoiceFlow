@@ -50,7 +50,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -94,6 +96,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -127,6 +131,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.ApiProviderType
+import com.voiceflow.app.data.ObsidianProjectLinkFormatter
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.ScratchpadNote
 import com.voiceflow.app.data.UsageCallType
@@ -236,6 +241,8 @@ private fun QuickScratchpadScreen(
     var showDrivePanel by remember { mutableStateOf(false) }
     var editingNoteId by remember { mutableStateOf<String?>(null) }
     var editingDraft by remember { mutableStateOf("") }
+    var assigningProjectNoteId by remember { mutableStateOf<String?>(null) }
+    var projectNameInput by remember { mutableStateOf("") }
 
     var isDictatingForPad by remember { mutableStateOf(false) }
     var didAutoStart by remember { mutableStateOf(false) }
@@ -248,6 +255,11 @@ private fun QuickScratchpadScreen(
 
     val hasLiveDrive = config.liveSyncFileUri.isNotBlank()
     val hasLocalFolder = config.localSyncFolderUri.isNotBlank()
+    val obsidianEnabled = config.obsidianProjectLinksEnabled
+    val knownProjects = remember(notes) { ObsidianProjectLinkFormatter.collectKnownProjects(notes) }
+    val unlinkedCount = remember(notes, obsidianEnabled) {
+        if (!obsidianEnabled) 0 else notes.count { !ObsidianProjectLinkFormatter.hasProjectWikilink(it.text) }
+    }
 
     fun showStatus(msg: String, isError: Boolean = false) {
         statusToast = msg to isError
@@ -267,7 +279,11 @@ private fun QuickScratchpadScreen(
         DictationBus.externalCaptureActive = true
         isDictatingForPad = true
         draftText = ""
-        val started = DictationForegroundService.startDictation(context, RefinementStyle.NONE)
+        val started = DictationForegroundService.startDictation(
+            context,
+            RefinementStyle.NONE,
+            forNotes = true
+        )
         if (!started) {
             isDictatingForPad = false
             DictationBus.externalCaptureActive = false
@@ -396,9 +412,14 @@ private fun QuickScratchpadScreen(
                     DictationBus.externalCaptureActive = false
                     val clean = cmd.text.trim()
                     if (clean.isNotEmpty()) {
-                        app.scratchpad.addNote(clean)
+                        val finalNote = if (obsidianEnabled) ObsidianProjectLinkFormatter.formatNote(clean) else clean
+                        app.scratchpad.addNote(finalNote)
                         draftText = ""
-                        showStatus(if (hasLiveDrive) "Saved · syncing to Drive..." else "Note saved")
+                        if (obsidianEnabled && !ObsidianProjectLinkFormatter.hasProjectWikilink(finalNote)) {
+                            showStatus("! Missing [[Project]] — tap the red ! to add", isError = true)
+                        } else {
+                            showStatus(if (hasLiveDrive) "Saved · syncing to Drive..." else "Note saved")
+                        }
                     } else {
                         showStatus("No speech detected")
                     }
@@ -612,6 +633,22 @@ private fun QuickScratchpadScreen(
                         style = VoiceFlowTokens.MonoXs,
                         color = VoiceFlowTokens.SilverMuted
                     )
+                }
+                if (unlinkedCount > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444).copy(alpha = 0.22f))
+                            .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f), CircleShape)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "! $unlinkedCount",
+                            style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFFFCA5A5)
+                        )
+                    }
                 }
 
                 Spacer(Modifier.weight(1f))
@@ -922,6 +959,44 @@ private fun QuickScratchpadScreen(
                             fontSize = 10.5.sp,
                             color = VoiceFlowTokens.SilverSubtle
                         )
+
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(VoiceFlowTokens.SilverAccent.copy(alpha = 0.12f))
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Obsidian [[Project]] links",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VoiceFlowTokens.SilverMuted
+                                )
+                                Text(
+                                    text = "Auto-bracket spoken project names & flag missing ones with !",
+                                    fontSize = 10.sp,
+                                    color = VoiceFlowTokens.SilverSubtle
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = obsidianEnabled,
+                                onCheckedChange = { app.settings.setObsidianProjectLinksEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = VoiceFlowTokens.GeminiBlueDeep,
+                                    uncheckedThumbColor = VoiceFlowTokens.SilverMuted,
+                                    uncheckedTrackColor = VoiceFlowTokens.SurfaceCardHighest
+                                )
+                            )
+                        }
                     }
                 }
             }
@@ -974,8 +1049,32 @@ private fun QuickScratchpadScreen(
                 ) {
                     items(filteredNotes, key = { it.id }) { note ->
                         val isEditing = editingNoteId == note.id
+                        val isAssigningProject = assigningProjectNoteId == note.id
                         StitchNoteCard(
                             note = note,
+                            obsidianEnabled = obsidianEnabled,
+                            knownProjects = knownProjects,
+                            isAssigningProject = isAssigningProject,
+                            projectNameInput = if (isAssigningProject) projectNameInput else "",
+                            onToggleAssignProject = {
+                                if (isAssigningProject) {
+                                    assigningProjectNoteId = null
+                                } else {
+                                    assigningProjectNoteId = note.id
+                                    projectNameInput = ""
+                                }
+                            },
+                            onProjectNameInputChange = { projectNameInput = it },
+                            onAssignProject = { chosen ->
+                                val cleanProj = chosen.trim()
+                                if (cleanProj.isNotEmpty()) {
+                                    val updated = ObsidianProjectLinkFormatter.prependProjectLink(note.text, cleanProj)
+                                    app.scratchpad.updateNote(note.id, updated)
+                                    showStatus("Linked to [[$cleanProj]]")
+                                }
+                                assigningProjectNoteId = null
+                                projectNameInput = ""
+                            },
                             isEditing = isEditing,
                             editingDraft = if (isEditing) editingDraft else note.text,
                             isConverting = convertingId == note.id,
@@ -988,8 +1087,13 @@ private fun QuickScratchpadScreen(
                             onSaveEdit = {
                                 val clean = editingDraft.trim()
                                 if (clean.isNotEmpty()) {
-                                    app.scratchpad.updateNote(note.id, clean)
-                                    showStatus("Note updated")
+                                    val finalNote = if (obsidianEnabled) ObsidianProjectLinkFormatter.formatNote(clean) else clean
+                                    app.scratchpad.updateNote(note.id, finalNote)
+                                    if (obsidianEnabled && !ObsidianProjectLinkFormatter.hasProjectWikilink(finalNote)) {
+                                        showStatus("! Missing [[Project]] — tap the red ! to add", isError = true)
+                                    } else {
+                                        showStatus("Note updated")
+                                    }
                                 }
                                 editingNoteId = null
                             },
@@ -1230,10 +1334,15 @@ private fun QuickScratchpadScreen(
                                 onClick = {
                                     val clean = typedDraft.trim()
                                     if (clean.isNotEmpty()) {
-                                        app.scratchpad.addNote(clean)
+                                        val finalNote = if (obsidianEnabled) ObsidianProjectLinkFormatter.formatNote(clean) else clean
+                                        app.scratchpad.addNote(finalNote)
                                         typedDraft = ""
                                         showTypeSheet = false
-                                        showStatus(if (hasLiveDrive) "Saved · syncing to Drive..." else "Note saved")
+                                        if (obsidianEnabled && !ObsidianProjectLinkFormatter.hasProjectWikilink(finalNote)) {
+                                            showStatus("! Missing [[Project]] — tap the red ! to add", isError = true)
+                                        } else {
+                                            showStatus(if (hasLiveDrive) "Saved · syncing to Drive..." else "Note saved")
+                                        }
                                     }
                                 },
                                 shape = CircleShape,
@@ -1531,6 +1640,13 @@ private fun DriveActionTile(
 @Composable
 private fun StitchNoteCard(
     note: ScratchpadNote,
+    obsidianEnabled: Boolean,
+    knownProjects: List<String>,
+    isAssigningProject: Boolean,
+    projectNameInput: String,
+    onToggleAssignProject: () -> Unit,
+    onProjectNameInputChange: (String) -> Unit,
+    onAssignProject: (String) -> Unit,
     isEditing: Boolean,
     editingDraft: String,
     isConverting: Boolean,
@@ -1545,15 +1661,19 @@ private fun StitchNoteCard(
     val timeLabel = remember(note.createdEpochMs) {
         formatNoteRelativeTime(note.createdEpochMs)
     }
+    val (projectName, noteBody) = remember(note.text) {
+        ObsidianProjectLinkFormatter.splitProjectAndBody(note.text)
+    }
+    val isMissingProject = obsidianEnabled && projectName == null
     val cardBg = if (isEditing) {
         Brush.verticalGradient(listOf(Color(0x22FFFFFF), Color(0x14E2E8F0)))
     } else {
         VoiceFlowTokens.SmokedGlassFillBrush
     }
-    val cardBorder = if (isEditing) {
-        VoiceFlowTokens.SilverAccent.copy(alpha = 0.34f)
-    } else {
-        VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
+    val cardBorder = when {
+        isEditing -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.34f)
+        isMissingProject -> Color(0xFFEF4444).copy(alpha = 0.42f)
+        else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
     }
 
     Column(
@@ -1566,6 +1686,118 @@ private fun StitchNoteCard(
             .padding(start = 16.dp, top = 14.dp, end = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (!isEditing) {
+            if (projectName != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f))
+                        .border(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.35f), CircleShape)
+                        .clickable(onClick = onToggleAssignProject)
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "[[$projectName]]",
+                        style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.SemiBold),
+                        color = VoiceFlowTokens.PrimaryLightBlue
+                    )
+                }
+            } else if (isMissingProject) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444).copy(alpha = 0.16f))
+                        .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), CircleShape)
+                        .clickable(onClick = onToggleAssignProject)
+                        .padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "!",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                    Text(
+                        text = "Add [[Project]]",
+                        style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFFFCA5A5)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = isAssigningProject) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (knownProjects.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            knownProjects.forEach { proj ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.30f), CircleShape)
+                                        .clickable { onAssignProject(proj) }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "[[$proj]]",
+                                        style = VoiceFlowTokens.MonoXs,
+                                        color = VoiceFlowTokens.PrimaryLightBlue
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = projectNameInput,
+                            onValueChange = onProjectNameInputChange,
+                            placeholder = { Text("Project name...", fontSize = 12.sp) },
+                            singleLine = true,
+                            textStyle = VoiceFlowTokens.MonoXs,
+                            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
+                            colors = smokedInputColors(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = projectNameInput.trim().isNotEmpty(),
+                            onClick = { onAssignProject(projectNameInput) },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Link", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
         if (isEditing) {
             Row(
                 modifier = Modifier
@@ -1617,12 +1849,12 @@ private fun StitchNoteCard(
             )
         } else {
             Text(
-                text = note.text,
+                text = if (projectName != null) noteBody.ifBlank { "No note body yet." } else note.text,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 14.5.sp,
                     lineHeight = 22.sp
                 ),
-                color = VoiceFlowTokens.OnSurface,
+                color = if (projectName != null && noteBody.isBlank()) VoiceFlowTokens.SilverSubtle else VoiceFlowTokens.OnSurface,
                 modifier = Modifier.padding(end = 6.dp)
             )
         }

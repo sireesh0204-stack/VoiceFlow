@@ -1683,6 +1683,40 @@ fun VoiceFlowScreen(
                                     fontSize = 10.5.sp,
                                     color = VoiceFlowTokens.SilverSubtle
                                 )
+
+                                Spacer(Modifier.height(12.dp))
+                                GlassHairlineDivider()
+                                Spacer(Modifier.height(10.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Obsidian [[Project]] links",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VoiceFlowTokens.SilverMuted
+                                        )
+                                        Text(
+                                            text = "Wrap spoken project names in [[Project]] and show a red ! on notes missing one.",
+                                            fontSize = 10.5.sp,
+                                            color = VoiceFlowTokens.SilverSubtle
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Switch(
+                                        checked = config.obsidianProjectLinksEnabled,
+                                        onCheckedChange = { app.settings.setObsidianProjectLinksEnabled(it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = VoiceFlowTokens.GeminiBlueDeep,
+                                            uncheckedThumbColor = VoiceFlowTokens.SilverMuted,
+                                            uncheckedTrackColor = VoiceFlowTokens.SurfaceCardHighest
+                                        )
+                                    )
+                                }
                             }
 
                             // Permissions Checklist Card (matching Stitch Settings.html)
