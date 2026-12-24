@@ -248,17 +248,25 @@ class RadialOrbitView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val emblemBitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val gleamPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val pillBgIdleBitmap: Bitmap? = runCatching {
+        BitmapFactory.decodeResource(context.resources, R.drawable.ic_vf_3d_mic_pill_bg_idle)
+    }.getOrNull()
+    private val pillBgActiveBitmap: Bitmap? = runCatching {
+        BitmapFactory.decodeResource(context.resources, R.drawable.ic_vf_3d_mic_pill_bg_active)
+    }.getOrNull()
     private val emblemBitmap: Bitmap? = runCatching {
         val raw = BitmapFactory.decodeResource(context.resources, R.drawable.ic_voiceflow_emblem)
             ?: return@runCatching null
-        // Pre-bake the crisp supersampled 50%-smaller emblem + subtle drop shadow ONCE in init
+        // Pre-bake the crisp supersampled 3D Option C emblem + warm espresso drop shadow ONCE in init
         // so 120Hz frames perform 1 single tiny GPU blit.
         val targetPx = dp(EMBLEM_DRAW_SIZE_DP * 1.5f).roundToInt().coerceAtLeast(32)
-        val shadowOffsetPx = dp(0.9f)
+        val shadowOffsetPx = dp(1.0f)
         val out = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = PorterDuffColorFilter(Color.argb(72, 10, 18, 56), PorterDuff.Mode.SRC_IN)
+            colorFilter = PorterDuffColorFilter(Color.argb(110, 12, 9, 6), PorterDuff.Mode.SRC_IN)
         }
         val dstShadow = RectF(0f, shadowOffsetPx, targetPx.toFloat(), targetPx.toFloat() + shadowOffsetPx)
         c.drawBitmap(raw, null, dstShadow, shadowPaint)
@@ -710,7 +718,7 @@ class RadialOrbitView(context: Context) : View(context) {
             val sh = halfH + sp * 0.72f
             val sy = baseY + shadowYShifts[i]
             shadowPillRect.set(cx - sw, sy - sh, cx + sw, sy + sh)
-            pillShadowLayerPaint.color = Color.argb(alphas[i], 6, 10, 28)
+            pillShadowLayerPaint.color = Color.argb(alphas[i], 8, 6, 4)
             canvas.drawRoundRect(shadowPillRect, sh, sh, pillShadowLayerPaint)
         }
     }
@@ -787,13 +795,33 @@ class RadialOrbitView(context: Context) : View(context) {
         // 1. Fine multi-layered 3D pill elevation shadow (no outer glow halo rings)
         drawFinePillShadow(canvas, cx, cy, halfW, halfH, elevated = isOrbitOpen || activeAmt > 0.2f)
 
-        // 2. 3D Pill Body with continuous fluid curved gradient (NEVER stops when idle/stopped!)
-        // Only show red tint on actual errors — never flash a green checkmark at the end!
+        // 2. Sculpted Blender 3D Espresso/Champagne Hardware Pill Body
         pillRect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
         if (state is DictationState.Feedback && state.isError) {
             micFillPaint.shader = null
             micFillPaint.color = Color.parseColor("#DC2626")
             canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
+        } else if (pillBgIdleBitmap != null && pillBgActiveBitmap != null) {
+            // Draw idle 3D capsule tightly fitted to pillRect
+            pillBgPaint.alpha = 255
+            canvas.drawBitmap(pillBgIdleBitmap, null, pillRect, pillBgPaint)
+            // Cross-fade glowing warm champagne-bronze active 3D capsule during dictation
+            if (activeAmt > 0.01f) {
+                pillBgPaint.alpha = (255 * activeAmt).toInt().coerceIn(0, 255)
+                canvas.drawBitmap(pillBgActiveBitmap, null, pillRect, pillBgPaint)
+                pillBgPaint.alpha = 255
+            }
+            // Subtle drifting warm ivory specular gleam clipped inside the capsule
+            canvas.save()
+            pillClipPath.reset()
+            pillClipPath.addRoundRect(pillRect, cornerR, cornerR, Path.Direction.CW)
+            canvas.clipPath(pillClipPath)
+            val sweepFrac = (0.5f + 0.5f * sin(gradientPhaseSec * 0.85)).toFloat()
+            val gleamX = cx - halfW + sweepFrac * (halfW * 2f)
+            val gleamAlpha = (28 + 30 * activeAmt).toInt().coerceIn(0, 72)
+            gleamPaint.color = Color.argb(gleamAlpha, 255, 245, 224)
+            canvas.drawCircle(gleamX, cy - halfH * 0.36f, halfH * 1.15f, gleamPaint)
+            canvas.restore()
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && fluidAgslShader != null) {
             fluidAgslShader.setFloatUniform("uSize", halfW * 2f, halfH * 2f)
             fluidAgslShader.setFloatUniform("uTime", gradientPhaseSec)
@@ -806,24 +834,26 @@ class RadialOrbitView(context: Context) : View(context) {
             drawCurvedBlobFallback(canvas, cx, cy, halfW, halfH, cornerR)
         }
 
-        // 4. 3D Sculpted Pill Depth: bottom curvature shade + top glass cushion bevel
-        canvas.save()
-        canvas.scale(scale, scale, cx, cy)
-        reusableRect.set(cx - pillHalfWidthPx, cy - pillHalfHeightPx, cx + pillHalfWidthPx, cy + pillHalfHeightPx)
-        pillBevelPaint.shader = cachedBottomShadeShader
-        canvas.drawRoundRect(reusableRect, pillHalfHeightPx, pillHalfHeightPx, pillBevelPaint)
+        // 3. Delicate glass highlight rim kept subtle on top of the Blender 3D render
+        if (pillBgIdleBitmap == null) {
+            canvas.save()
+            canvas.scale(scale, scale, cx, cy)
+            reusableRect.set(cx - pillHalfWidthPx, cy - pillHalfHeightPx, cx + pillHalfWidthPx, cy + pillHalfHeightPx)
+            pillBevelPaint.shader = cachedBottomShadeShader
+            canvas.drawRoundRect(reusableRect, pillHalfHeightPx, pillHalfHeightPx, pillBevelPaint)
 
-        val insetX = dp(2.4f)
-        val insetY = dp(1.2f)
-        reusableRect.set(
-            cx - pillHalfWidthPx + insetX,
-            cy - pillHalfHeightPx + insetY,
-            cx + pillHalfWidthPx - insetX,
-            cy + pillHalfHeightPx * 0.16f
-        )
-        pillBevelPaint.shader = cachedTopBevelShader
-        canvas.drawRoundRect(reusableRect, pillHalfHeightPx * 0.72f, pillHalfHeightPx * 0.72f, pillBevelPaint)
-        canvas.restore()
+            val insetX = dp(2.4f)
+            val insetY = dp(1.2f)
+            reusableRect.set(
+                cx - pillHalfWidthPx + insetX,
+                cy - pillHalfHeightPx + insetY,
+                cx + pillHalfWidthPx - insetX,
+                cy + pillHalfHeightPx * 0.16f
+            )
+            pillBevelPaint.shader = cachedTopBevelShader
+            canvas.drawRoundRect(reusableRect, pillHalfHeightPx * 0.72f, pillHalfHeightPx * 0.72f, pillBevelPaint)
+            canvas.restore()
+        }
 
         // Subtle hold charge glow ONLY during the 0..300ms hold before opening the 5-button orbit
         if (charge > 0.04f && !isOrbitOpen) {
@@ -1123,18 +1153,16 @@ class RadialOrbitView(context: Context) : View(context) {
             }
 
             half3 googlePalette(float phase) {
-                float idx = mod(phase, 5.0);
-                half3 cBlue = half3(0.145, 0.455, 0.945);
-                half3 cGreen = half3(0.085, 0.655, 0.365);
-                half3 cYellow = half3(0.955, 0.725, 0.065);
-                half3 cRed = half3(0.915, 0.255, 0.220);
-                half3 cViolet = half3(0.490, 0.285, 0.920);
+                float idx = mod(phase, 4.0);
+                half3 cEspresso = half3(0.24, 0.20, 0.16);
+                half3 cBronze = half3(0.55, 0.44, 0.30);
+                half3 cChampagne = half3(0.84, 0.69, 0.45);
+                half3 cIvory = half3(0.93, 0.89, 0.82);
 
-                if (idx < 1.0) return mix(cBlue, cGreen, smoothstep(0.0, 1.0, idx));
-                if (idx < 2.0) return mix(cGreen, cYellow, smoothstep(0.0, 1.0, idx - 1.0));
-                if (idx < 3.0) return mix(cYellow, cRed, smoothstep(0.0, 1.0, idx - 2.0));
-                if (idx < 4.0) return mix(cRed, cViolet, smoothstep(0.0, 1.0, idx - 3.0));
-                return mix(cViolet, cBlue, smoothstep(0.0, 1.0, idx - 4.0));
+                if (idx < 1.0) return mix(cEspresso, cBronze, smoothstep(0.0, 1.0, idx));
+                if (idx < 2.0) return mix(cBronze, cChampagne, smoothstep(0.0, 1.0, idx - 1.0));
+                if (idx < 3.0) return mix(cChampagne, cIvory, smoothstep(0.0, 1.0, idx - 2.0));
+                return mix(cIvory, cEspresso, smoothstep(0.0, 1.0, idx - 3.0));
             }
 
             half4 main(float2 fragCoord) {
@@ -1164,7 +1192,7 @@ class RadialOrbitView(context: Context) : View(context) {
                 float b2 = exp(-dot(q - p2, q - p2) * 1.05);
                 float b3 = exp(-dot(q - p3, q - p3) * 1.25);
 
-                half3 obsidian = half3(0.025, 0.035, 0.065);
+                half3 obsidian = half3(0.10, 0.085, 0.070);
                 half3 col = obsidian;
                 col = mix(col, cPrimary, clamp(b1 * 0.95, 0.0, 1.0));
                 col = mix(col, cSecondary, clamp(b2 * 0.85, 0.0, 1.0));
