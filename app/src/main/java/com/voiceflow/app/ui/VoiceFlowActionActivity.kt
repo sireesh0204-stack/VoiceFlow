@@ -13,7 +13,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -289,18 +288,9 @@ private fun ActionSheetScreen(
                             colors = listOf(Color(0xEE232B3A), Color(0xEE1A212E), Color(0xEE151B26))
                         )
                         AppThemeMode.GRAPHITE -> Brush.linearGradient(
-                            colors = listOf(Color(0xF726221E), Color(0xF71A1714), Color(0xF7100E0C))
+                            colors = listOf(Color(0xF50A0D16), Color(0xF5111728), Color(0xF5080B14))
                         )
                     }
-                )
-                .border(
-                    1.dp,
-                    if (palette.mode == AppThemeMode.GRAPHITE) {
-                        Brush.verticalGradient(listOf(Color(0x58FFFBF2), Color(0x1EF2E8D8), Color(0x70060504)))
-                    } else {
-                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.08f)))
-                    },
-                    RoundedCornerShape(22.dp)
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -326,11 +316,11 @@ private fun ActionSheetScreen(
                     Text(
                         text = sourceLabel,
                         fontSize = 11.sp,
-                        color = VoiceFlowTokens.WarmAmberGlow
+                        color = Color(0xFFFBBC05)
                     )
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = VoiceFlowTokens.SilverMuted)
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color(0xFFCBD5E1))
                 }
             }
 
@@ -370,7 +360,7 @@ private fun ActionSheetScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             strokeWidth = 2.5.dp,
-                            color = VoiceFlowTokens.WarmAmberGlow
+                            color = Color(0xFFFBBC05)
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
@@ -380,7 +370,7 @@ private fun ActionSheetScreen(
                                 "Working..."
                             },
                             fontSize = 13.sp,
-                            color = VoiceFlowTokens.SilverMuted
+                            color = Color(0xFFCBD5E1)
                         )
                     }
                 }
@@ -409,13 +399,12 @@ private fun ActionSheetScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0x3D83735E))
-                                    .border(1.dp, Color(0x38F2E8D8), RoundedCornerShape(10.dp))
+                                    .background(Color(0x402563EB))
                                     .padding(10.dp)
                             ) {
                                 Text(
                                     text = tldr,
-                                    color = VoiceFlowTokens.OnSurface,
+                                    color = Color(0xFFE0F2FE),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -427,7 +416,7 @@ private fun ActionSheetScreen(
                                 if (clean.isNotEmpty()) {
                                     Text(
                                         text = "•  $clean",
-                                        color = VoiceFlowTokens.OnSurface,
+                                        color = Color(0xFFF1F5F9),
                                         fontSize = 13.sp,
                                         lineHeight = 19.sp
                                     )
@@ -436,7 +425,7 @@ private fun ActionSheetScreen(
                         } else {
                             Text(
                                 text = resultText,
-                                color = VoiceFlowTokens.OnSurface,
+                                color = Color(0xFFF1F5F9),
                                 fontSize = 13.5.sp,
                                 lineHeight = 20.sp
                             )
@@ -478,31 +467,20 @@ private fun ActionGlareChip(
     emphasized: Boolean,
     onClick: () -> Unit
 ) {
-    val bgBrush = if (emphasized) {
-        Brush.verticalGradient(listOf(Color(0xFFF4EEE2), Color(0xFFD8D0C1)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xFF302B26), Color(0xFF1B1815)))
-    }
-    val rimBrush = if (emphasized) {
-        Brush.verticalGradient(listOf(Color(0xCCFFFFFF), Color(0x40FFFFFF)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0x48FFFBF2), Color(0x18F2E8D8), Color(0x66060504)))
-    }
     Box(
         modifier = Modifier
-            .shadow(if (emphasized) 10.dp else 5.dp, RoundedCornerShape(18.dp), ambientColor = Color.Black, spotColor = Color.Black)
+            .shadow(if (emphasized) 10.dp else 4.dp, RoundedCornerShape(18.dp))
             .clip(RoundedCornerShape(18.dp))
-            .background(bgBrush)
-            .border(1.dp, rimBrush, RoundedCornerShape(18.dp))
+            .background(Brush.linearGradient(gradientColors))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            color = if (emphasized) VoiceFlowTokens.EspressoInk else Color(0xFFEDE6DA),
+            color = if (emphasized) Color.White else Color(0xFFE2E8F0),
             fontSize = 12.sp,
-            fontWeight = if (emphasized) FontWeight.Bold else FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold
         )
     }
 }

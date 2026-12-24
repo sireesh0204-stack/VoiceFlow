@@ -116,17 +116,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -309,12 +305,6 @@ fun VoiceFlowScreen(
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
 
-    val heroPillScale by animateFloatAsState(
-        targetValue = if (config.masterEnabled) 1f else 0.92f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "hero_pill_scale"
-    )
-
     Box(modifier = Modifier.fillMaxSize()) {
         // Stitch #1 "Prismatic Smoked Graphite" multi-point ambient monochrome glass mesh
         LiquidAmbientBackdrop(enabled = config.masterEnabled)
@@ -337,11 +327,6 @@ fun VoiceFlowScreen(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Hero3DPillEmblem(
-                        enabled = config.masterEnabled,
-                        modifier = Modifier.scale(heroPillScale)
-                    )
-                    Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
                             text = "VoiceFlow",
@@ -1167,7 +1152,7 @@ fun VoiceFlowScreen(
                                                 listOf(Color(0xFF000000), Color(0xFF141418))
                                             )
                                             AppThemeMode.GRAPHITE -> Brush.linearGradient(
-                                                listOf(Color(0xFF34302B), Color(0xFF12100E))
+                                                listOf(Color(0xFF090B10), Color(0xFF1E2534))
                                             )
                                             AppThemeMode.TITANIUM_GLASS -> Brush.linearGradient(
                                                 listOf(Color(0xFF283244), Color(0xFF53637A))
@@ -1198,28 +1183,6 @@ fun VoiceFlowScreen(
                                                     .height(22.dp)
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .background(swatchBrush)
-                                                    .then(
-                                                        if (mode == AppThemeMode.GRAPHITE) {
-                                                            Modifier.drawBehind {
-                                                                val dotSize = 2.dp.toPx()
-                                                                val cols = 5
-                                                                val rows = 2
-                                                                val dx = size.width / (cols + 1)
-                                                                val dy = size.height / (rows + 1)
-                                                                for (r in 1..rows) {
-                                                                    for (c in 1..cols) {
-                                                                        drawRect(
-                                                                            color = Color(0x66F2E8D8),
-                                                                            topLeft = Offset(c * dx - dotSize / 2f, r * dy - dotSize / 2f),
-                                                                            size = Size(dotSize, dotSize)
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        } else {
-                                                            Modifier
-                                                        }
-                                                    )
                                                     .border(
                                                         0.8.dp,
                                                         Color.White.copy(alpha = if (mode == AppThemeMode.TITANIUM_GLASS) 0.35f else 0.14f),
@@ -2190,23 +2153,40 @@ private fun Hero3DPillEmblem(
 ) {
     Box(
         modifier = modifier
-            .width(68.dp)
-            .height(38.dp)
+            .width(56.dp)
+            .height(34.dp)
             .shadow(
-                elevation = if (enabled) 12.dp else 5.dp,
+                elevation = if (enabled) 14.dp else 4.dp,
                 shape = VoiceFlowTokens.PillShape,
-                ambientColor = Color.Black,
-                spotColor = if (enabled) VoiceFlowTokens.WarmAmberGlow else Color.Black
+                ambientColor = VoiceFlowTokens.GeminiBlueDeep,
+                spotColor = VoiceFlowTokens.GeminiBlueDeep
+            )
+            .clip(VoiceFlowTokens.PillShape)
+            .background(
+                if (enabled) {
+                    VoiceFlowTokens.GeminiLivePillBrush
+                } else {
+                    Brush.linearGradient(listOf(Color(0xFF1F232C), Color(0xFF2D323E)))
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (enabled) 0.28f else 0.08f),
+                        0.42f to Color.Transparent,
+                        1f to Color(0xFF0A143C).copy(alpha = 0.28f)
+                    )
+                )
+        )
         Image(
-            painter = painterResource(
-                id = if (enabled) R.drawable.ic_vf_3d_pill_active else R.drawable.ic_vf_3d_pill_idle
-            ),
+            painter = painterResource(id = R.drawable.ic_voiceflow_emblem),
             contentDescription = "VoiceFlow",
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.size(30.dp),
+            colorFilter = ColorFilter.tint(if (enabled) Color.White else VoiceFlowTokens.SilverMuted)
         )
     }
 }
@@ -2238,14 +2218,19 @@ private fun LiquidGlassDockBar(
             val selected = tab == selectedTab
             val showDot = (tab == VoiceFlowTab.SETTINGS && showSettingsBadge) ||
                 (tab == VoiceFlowTab.MODELS && showModelsBadge)
+            val pillBg by animateColorAsState(
+                targetValue = if (selected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.92f) else Color.Transparent,
+                animationSpec = tween(140),
+                label = "dock_bg_${tab.name}"
+            )
             val contentTint by animateColorAsState(
-                targetValue = if (selected) VoiceFlowTokens.EspressoInk else VoiceFlowTokens.SilverMuted,
+                targetValue = if (selected) Color.White else VoiceFlowTokens.SilverMuted,
                 animationSpec = tween(140),
                 label = "dock_tint_${tab.name}"
             )
             val interactionSource = remember { MutableInteractionSource() }
 
-            Box(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .then(
@@ -2253,59 +2238,61 @@ private fun LiquidGlassDockBar(
                             Modifier.shadow(
                                 elevation = 10.dp,
                                 shape = VoiceFlowTokens.PillShape,
-                                ambientColor = Color.Black,
-                                spotColor = Color.Black
+                                ambientColor = VoiceFlowTokens.GeminiBlueDeep,
+                                spotColor = VoiceFlowTokens.GeminiBlueDeep
                             )
                         } else {
                             Modifier
                         }
                     )
                     .clip(VoiceFlowTokens.PillShape)
-                    .clickable(interactionSource = interactionSource, indication = null) { onSelect(tab) },
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_vf_3d_capsule_ivory),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.matchParentSize()
-                    )
-                }
-                Column(
-                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Box {
-                        Icon(
-                            imageVector = tab.icon,
-                            contentDescription = tab.label,
-                            tint = contentTint,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (showDot) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 3.dp, y = (-2).dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(VoiceFlowTokens.Warning)
+                    .background(pillBg)
+                    .then(
+                        if (selected) {
+                            Modifier.border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.36f), Color.Transparent)
+                                ),
+                                VoiceFlowTokens.PillShape
                             )
+                        } else {
+                            Modifier
                         }
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = tab.label,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = contentTint,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
                     )
+                    .clickable(interactionSource = interactionSource, indication = null) { onSelect(tab) }
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        tint = contentTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (showDot) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 3.dp, y = (-2).dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(VoiceFlowTokens.Warning)
+                        )
+                    }
                 }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = tab.label,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentTint,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -3262,7 +3249,7 @@ private fun OrbitJewelConstellationPreview(
                 RefinementStyle.NONE -> Triple(VoiceFlowTokens.TonePolish, Color.White, Icons.Rounded.AutoFixHigh)
             }
             val darkGlareBrush = Brush.linearGradient(
-                colors = listOf(Color(0xFF14110E), jewelBg.copy(alpha = 0.88f), Color(0xFF1B1713))
+                colors = listOf(Color(0xFF070A12), jewelBg.copy(alpha = 0.88f), Color(0xFF0B0F1A))
             )
             val angleDeg = 188f + (164f * idx / (styles.size - 1))
             val rad = Math.toRadians(angleDeg.toDouble())
@@ -3317,7 +3304,7 @@ private fun ProviderEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalVoiceFlowPalette.current.dialogBackground,
+        containerColor = Color(0xFF121620),
         titleContentColor = VoiceFlowTokens.OnSurface,
         textContentColor = VoiceFlowTokens.OnSurface,
         title = {

@@ -47,7 +47,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -113,16 +112,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1212,18 +1207,15 @@ private fun QuickScratchpadScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(14.dp, RoundedCornerShape(VoiceFlowTokens.RadiusXl), ambientColor = Color.Black, spotColor = Color.Black)
                         .clip(RoundedCornerShape(VoiceFlowTokens.RadiusXl))
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0xEE282420), Color(0xF5151310))
+                                listOf(Color(0xDC1C202A), Color(0xEB0E1118))
                             )
                         )
                         .border(
-                            1.2.dp,
-                            Brush.verticalGradient(
-                                listOf(Color(0x58FFFBF2), Color(0x1EF2E8D8), Color(0x70060504))
-                            ),
+                            1.dp,
+                            VoiceFlowTokens.SilverAccent.copy(alpha = 0.18f),
                             RoundedCornerShape(VoiceFlowTokens.RadiusXl)
                         )
                         .padding(16.dp)
@@ -1300,18 +1292,15 @@ private fun QuickScratchpadScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(14.dp, RoundedCornerShape(VoiceFlowTokens.RadiusXl), ambientColor = Color.Black, spotColor = Color.Black)
                         .clip(RoundedCornerShape(VoiceFlowTokens.RadiusXl))
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0xEE282420), Color(0xF5151310))
+                                listOf(Color(0xDC1C202A), Color(0xEB0E1118))
                             )
                         )
                         .border(
-                            1.2.dp,
-                            Brush.verticalGradient(
-                                listOf(Color(0x58FFFBF2), Color(0x1EF2E8D8), Color(0x70060504))
-                            ),
+                            1.dp,
+                            VoiceFlowTokens.SilverAccent.copy(alpha = 0.18f),
                             RoundedCornerShape(VoiceFlowTokens.RadiusXl)
                         )
                         .padding(14.dp)
@@ -1370,22 +1359,19 @@ private fun QuickScratchpadScreen(
                 }
             }
 
-            // Floating 3D Recessed Espresso Dock Capsule
+            // Floating Liquid-Glass Dock Capsule
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(18.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(CircleShape)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xEB1C1916), Color(0xF5100E0C))
+                            listOf(Color(0xD6161A24), Color(0xF00A0C12))
                         )
                     )
                     .border(
                         1.dp,
-                        Brush.verticalGradient(
-                            listOf(Color(0x58FFFBF2), Color(0x20F2E8D8), Color(0x80040303))
-                        ),
+                        VoiceFlowTokens.SilverAccent.copy(alpha = 0.20f),
                         CircleShape
                     )
                     .padding(6.dp),
@@ -1428,7 +1414,7 @@ private fun QuickScratchpadScreen(
                     )
                 }
 
-                // Center Hero Pill: Real Blender 3D sculpted capsule with warm shimmer & lung-breathing scale
+                // Center Hero Pill: Grainy fluid Google-color aurora pill with lung-breathing scale while active
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1437,13 +1423,16 @@ private fun QuickScratchpadScreen(
                             scaleX = breathScale
                             scaleY = breathScale
                         }
-                        .shadow(
-                            elevation = if (activeMic) 12.dp else 6.dp,
-                            shape = CircleShape,
-                            ambientColor = Color.Black,
-                            spotColor = if (activeMic) VoiceFlowTokens.WarmAmberGlow else Color.Black
-                        )
                         .clip(CircleShape)
+                        .border(
+                            width = 1.dp,
+                            color = if (activeMic) {
+                                Color.White.copy(alpha = 0.34f)
+                            } else {
+                                VoiceFlowTokens.SilverAccent.copy(alpha = 0.22f)
+                            },
+                            shape = CircleShape
+                        )
                         .clickable {
                             touchWakeTick++
                             if (activeMic) {
@@ -1462,16 +1451,8 @@ private fun QuickScratchpadScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Image(
-                        painter = painterResource(
-                            id = if (activeMic) R.drawable.ic_vf_3d_mic_pill_bg_active else R.drawable.ic_vf_3d_mic_pill_bg_idle
-                        ),
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.fillMaxSize()
-                    )
                     AndroidView(
-                        modifier = Modifier.fillMaxSize().alpha(if (activeMic) 0.26f else 0.16f),
+                        modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             FluidAuroraPillView(ctx).apply {
                                 setActive(activeMic)
@@ -1490,18 +1471,17 @@ private fun QuickScratchpadScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        val pillInk = if (activeMic) VoiceFlowTokens.EspressoInk else VoiceFlowTokens.CeramicIvory
                         Icon(
                             imageVector = if (activeMic) Icons.Rounded.Stop else Icons.Rounded.Mic,
                             contentDescription = null,
-                            tint = pillInk,
+                            tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = if (activeMic) "Stop & Save" else "Speak Note",
                             style = MaterialTheme.typography.labelLarge,
-                            color = pillInk,
-                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                     }
@@ -1571,8 +1551,8 @@ private fun QuickScratchpadScreen(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(Color(0xDE141210))
-                        .border(1.dp, VoiceFlowTokens.SilverAccent.copy(alpha = 0.26f), CircleShape)
+                        .background(Color(0xD80D111A))
+                        .border(1.dp, VoiceFlowTokens.SilverAccent.copy(alpha = 0.22f), CircleShape)
                         .padding(horizontal = 16.dp, vertical = 9.dp)
                 ) {
                     Text(
@@ -1597,13 +1577,13 @@ private fun ScreenOffModeChip(
             .height(30.dp)
             .clip(CircleShape)
             .background(
-                if (selected) VoiceFlowTokens.CeramicIvory
+                if (selected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.85f)
                 else Color.White.copy(alpha = 0.065f)
             )
             .border(
                 1.dp,
-                if (selected) Color.White.copy(alpha = 0.50f)
-                else VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f),
+                if (selected) Color.White.copy(alpha = 0.28f)
+                else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
                 CircleShape
             )
             .clickable(onClick = onClick)
@@ -1613,8 +1593,8 @@ private fun ScreenOffModeChip(
         Text(
             text = label,
             fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) VoiceFlowTokens.EspressoInk else VoiceFlowTokens.SilverMuted,
+            fontWeight = FontWeight.Medium,
+            color = if (selected) Color.White else VoiceFlowTokens.SilverMuted,
             maxLines = 1
         )
     }
@@ -1690,19 +1670,18 @@ private fun StitchNoteCard(
     } else {
         VoiceFlowTokens.SmokedGlassFillBrush
     }
-    val cardBorderBrush = when {
-        isEditing -> Brush.verticalGradient(listOf(Color(0x66FFFBF2), Color(0x38F2E8D8)))
-        isMissingProject -> Brush.verticalGradient(listOf(Color(0xFFEF4444).copy(alpha = 0.65f), Color(0xFFEF4444).copy(alpha = 0.42f)))
-        else -> Brush.verticalGradient(listOf(Color(0x48FFFBF2), Color(0x18F2E8D8), Color(0x55060504)))
+    val cardBorder = when {
+        isEditing -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.34f)
+        isMissingProject -> Color(0xFFEF4444).copy(alpha = 0.42f)
+        else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(8.dp, RoundedCornerShape(VoiceFlowTokens.RadiusLg), ambientColor = Color.Black, spotColor = Color.Black)
             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusLg))
             .background(cardBg)
-            .border(1.dp, cardBorderBrush, RoundedCornerShape(VoiceFlowTokens.RadiusLg))
+            .border(1.dp, cardBorder, RoundedCornerShape(VoiceFlowTokens.RadiusLg))
             .clickable(enabled = !isEditing, onClick = onStartEdit)
             .padding(start = 16.dp, top = 14.dp, end = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1978,25 +1957,25 @@ private class FluidAuroraPillView(context: Context) : View(context) {
 
     private val fallbackBlue = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(235, 166, 134, 88), AndroidColor.argb(110, 140, 112, 74), AndroidColor.argb(0, 140, 112, 74)),
+        intArrayOf(AndroidColor.argb(235, 37, 116, 241), AndroidColor.argb(110, 37, 116, 241), AndroidColor.argb(0, 37, 116, 241)),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackGreen = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(220, 214, 178, 120), AndroidColor.argb(105, 180, 148, 98), AndroidColor.argb(0, 180, 148, 98)),
+        intArrayOf(AndroidColor.argb(220, 22, 167, 93), AndroidColor.argb(105, 22, 167, 93), AndroidColor.argb(0, 22, 167, 93)),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackGold = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(215, 240, 224, 194), AndroidColor.argb(95, 212, 188, 146), AndroidColor.argb(0, 212, 188, 146)),
+        intArrayOf(AndroidColor.argb(215, 244, 185, 17), AndroidColor.argb(95, 244, 185, 17), AndroidColor.argb(0, 244, 185, 17)),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackViolet = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(225, 108, 92, 72), AndroidColor.argb(110, 74, 62, 48), AndroidColor.argb(0, 74, 62, 48)),
+        intArrayOf(AndroidColor.argb(225, 234, 65, 56), AndroidColor.argb(110, 125, 73, 235), AndroidColor.argb(0, 125, 73, 235)),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP
     )
@@ -2082,7 +2061,7 @@ private class FluidAuroraPillView(context: Context) : View(context) {
             paint.shader = agslShader
             canvas.drawRect(0f, 0f, w, h, paint)
         } else {
-            canvas.drawColor(AndroidColor.rgb(24, 21, 18))
+            canvas.drawColor(AndroidColor.rgb(9, 12, 24))
             val t = phaseSec
             val r = max(w, h) * 0.72f
             drawBlob(canvas, fallbackBlue, w * 0.5f + sin(t * 0.54).toFloat() * w * 0.35f, h * 0.5f + cos(t * 0.71).toFloat() * h * 0.30f, r)

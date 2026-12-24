@@ -45,7 +45,7 @@ enum class AppThemeMode(
     val subtitle: String
 ) {
     PITCH_BLACK("Pitch Black", "True AMOLED black"),
-    GRAPHITE("Espresso", "3D warm espresso dot-grid"),
+    GRAPHITE("Graphite", "Smoked obsidian dark"),
     TITANIUM_GLASS("Titanium Glass", "Liquid brushed silver-slate")
 }
 

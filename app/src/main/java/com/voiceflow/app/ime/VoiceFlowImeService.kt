@@ -8,7 +8,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -233,16 +232,16 @@ class VoiceFlowImeService : InputMethodService() {
             accentTextColor = Color.parseColor("#8AB4F8")
         )
         AppThemeMode.GRAPHITE -> ImeThemePalette(
-            rootColors = intArrayOf(Color.parseColor("#34302B"), Color.parseColor("#0D0C0B")),
-            deckColor = Color.argb(200, 26, 23, 20),
-            deckStrokeColor = Color.argb(46, 242, 232, 216),
-            cardColor = Color.argb(210, 36, 32, 28),
-            cardHighlightColor = Color.argb(72, 180, 145, 70),
-            utilityBgColor = Color.argb(198, 30, 27, 23),
-            primaryTextColor = Color.parseColor("#F5F0E6"),
-            secondaryTextColor = Color.parseColor("#B8B0A4"),
-            hintTextColor = Color.parseColor("#8A8276"),
-            accentTextColor = Color.parseColor("#E8DFCE")
+            rootColors = intArrayOf(Color.parseColor("#090C14"), Color.parseColor("#090C14")),
+            deckColor = Color.argb(192, 14, 19, 31),
+            deckStrokeColor = Color.argb(42, 226, 232, 240),
+            cardColor = Color.argb(200, 22, 30, 48),
+            cardHighlightColor = Color.argb(68, 180, 145, 70),
+            utilityBgColor = Color.argb(188, 18, 24, 38),
+            primaryTextColor = Color.parseColor("#F1F5F9"),
+            secondaryTextColor = Color.parseColor("#A3B1C6"),
+            hintTextColor = Color.parseColor("#73849C"),
+            accentTextColor = Color.parseColor("#93B4E8")
         )
         AppThemeMode.TITANIUM_GLASS -> ImeThemePalette(
             rootColors = intArrayOf(
@@ -653,8 +652,10 @@ class VoiceFlowImeService : InputMethodService() {
                 else -> palette.primaryTextColor
             }
             tv.setTextColor(tint)
-            tv.elevation = dp(4f).toFloat()
-            tv.background = build3DKeycapDrawable(cornerDp = 14f)
+            tv.background = GradientDrawable().apply {
+                cornerRadius = dp(14f).toFloat()
+                setColor(palette.utilityBgColor)
+            }
         }
     }
 
@@ -988,29 +989,14 @@ class VoiceFlowImeService : InputMethodService() {
 
     private fun deckContainer(): LinearLayout {
         val palette = themePalette()
-        val topLayer = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            when (currentTheme) {
-                AppThemeMode.PITCH_BLACK -> intArrayOf(Color.argb(220, 14, 14, 18), Color.argb(232, 8, 8, 11))
-                AppThemeMode.TITANIUM_GLASS -> intArrayOf(Color.argb(202, 34, 42, 56), Color.argb(216, 20, 26, 36))
-                AppThemeMode.GRAPHITE -> intArrayOf(Color.argb(226, 34, 30, 26), Color.argb(238, 20, 18, 15))
-            }
-        ).apply {
-            cornerRadius = dp(18f).toFloat()
-            setStroke(dp(1f), palette.deckStrokeColor)
-        }
-        val lipLayer = GradientDrawable().apply {
-            cornerRadius = dp(18f).toFloat()
-            setColor(Color.argb(140, 6, 5, 4))
-        }
-        val layers = LayerDrawable(arrayOf(lipLayer, topLayer)).apply {
-            setLayerInset(1, 0, 0, 0, dp(2f))
-        }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14f), dp(12f), dp(14f), dp(14f))
-            elevation = dp(6f).toFloat()
-            background = layers
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(18f).toFloat()
+                setColor(palette.deckColor)
+                setStroke(dp(1f), palette.deckStrokeColor)
+            }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(currentHeightMode.centerHeightDp)
@@ -3067,83 +3053,36 @@ class VoiceFlowImeService : InputMethodService() {
         return if (model.isBlank()) "Tap mic to dictate" else "Tap mic · $model"
     }
 
-    private fun build3DKeycapDrawable(cornerDp: Float, active: Boolean = false): LayerDrawable {
-        val lip = GradientDrawable().apply {
-            cornerRadius = dp(cornerDp).toFloat()
-            setColor(if (active) Color.parseColor("#8D8475") else Color.parseColor("#090807"))
-        }
-        val topColors = when {
-            active -> intArrayOf(
-                Color.parseColor("#F7F1E6"),
-                Color.parseColor("#E1D9CA"),
-                Color.parseColor("#CCC3B3")
-            )
-            currentTheme == AppThemeMode.PITCH_BLACK -> intArrayOf(
-                Color.parseColor("#18181D"),
-                Color.parseColor("#101014"),
-                Color.parseColor("#0B0B0E")
-            )
-            currentTheme == AppThemeMode.TITANIUM_GLASS -> intArrayOf(
-                Color.parseColor("#2E384A"),
-                Color.parseColor("#212938"),
-                Color.parseColor("#19202C")
-            )
-            else -> intArrayOf(
-                Color.parseColor("#342F2A"),
-                Color.parseColor("#23201C"),
-                Color.parseColor("#181613")
-            )
-        }
-        val strokeColor = when {
-            active -> Color.argb(215, 255, 253, 248)
-            currentTheme == AppThemeMode.TITANIUM_GLASS -> Color.argb(88, 232, 238, 247)
-            else -> Color.argb(72, 242, 232, 216)
-        }
-        val face = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, topColors).apply {
-            cornerRadius = dp(cornerDp).toFloat()
-            setStroke(dp(1f), strokeColor)
-        }
-        return LayerDrawable(arrayOf(lip, face)).apply {
-            setLayerInset(1, 0, 0, 0, dp(2.2f))
-        }
-    }
-
     private fun makeMutedGlarePill(
         text: String,
         colors: IntArray,
         isActive: Boolean,
         onClick: () -> Unit
     ): View {
-        val accentDotColor = colors.lastOrNull() ?: Color.parseColor("#C8BFB2")
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            setPadding(dp(13f), dp(9f), dp(14f), dp(11f))
-            elevation = dp(if (isActive) 8f else 5f).toFloat()
-            background = build3DKeycapDrawable(cornerDp = 20f, active = isActive)
+            setPadding(dp(15f), dp(9.5f), dp(15f), dp(if (isActive) 6f else 9.5f))
+            elevation = dp(if (isActive) 7f else 5f).toFloat()
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                colors
+            ).apply {
+                cornerRadius = dp(20f).toFloat()
+            }
         }
-        // Subtle 5.5dp warm accent pip for quick glance identification
-        row.addView(View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (isActive) Color.parseColor("#161411") else accentDotColor)
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(5.5f), dp(5.5f)).apply {
-                rightMargin = dp(6.5f)
-            }
-        })
-        row.addView(
+        wrapper.addView(
             TextView(this).apply {
                 this.text = text
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
-                setTextColor(if (isActive) Color.parseColor("#161411") else Color.parseColor("#EDE6DA"))
+                setTextColor(if (isActive) Color.WHITE else Color.parseColor("#DCE3EE"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
                 setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
                 gravity = Gravity.CENTER
@@ -3151,19 +3090,33 @@ class VoiceFlowImeService : InputMethodService() {
                 maxLines = 1
             }
         )
-        return row
+        if (isActive) {
+            wrapper.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.argb(215, 226, 232, 240))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(4f), dp(4f)).apply {
+                    topMargin = dp(2.5f)
+                }
+            })
+        }
+        return wrapper
     }
 
     private fun makeUtilityPill(label: String, tint: Int, onClick: () -> Unit): TextView {
+        val palette = themePalette()
         return TextView(this).apply {
             text = label
             setTextColor(tint)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(Typeface.SANS_SERIF, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(14f), dp(8f), dp(14f), dp(10f))
-            elevation = dp(4f).toFloat()
-            background = build3DKeycapDrawable(cornerDp = 14f, active = false)
+            setPadding(dp(14f), dp(9f), dp(14f), dp(9f))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14f).toFloat()
+                setColor(palette.utilityBgColor)
+            }
             setOnClickListener { onClick() }
         }
     }
