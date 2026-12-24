@@ -441,4 +441,32 @@ class PricingAndUsageStatsTest {
         assertEquals(KeyboardPillId.CLIPBOARD, parsed.topBarPillOrder.first())
         assertEquals(87.5f, parsed.usdToInrRate, 0.001f)
     }
+
+    @Test
+    fun scratchpadStarToggleAndPersistenceRoundTrip() {
+        val initial = listOf(
+            ScratchpadNote("n1", "Remember to review design", 1_798_000_000_000L),
+            ScratchpadNote("n2", "Follow up with team", 1_798_000_100_000L, starred = true)
+        )
+        val toggled = com.voiceflow.app.data.ScratchpadReducer.toggleStar(initial, "n1")
+        assertTrue(toggled.first { it.id == "n1" }.starred)
+        assertEquals(1_798_000_000_000L, toggled.first { it.id == "n1" }.createdEpochMs)
+        assertTrue(toggled.first { it.id == "n2" }.starred)
+
+        val unstarred = com.voiceflow.app.data.ScratchpadReducer.toggleStar(toggled, "n2")
+        assertFalse(unstarred.first { it.id == "n2" }.starred)
+
+        // JSON backup round-trip preserves starred
+        val json = VoiceFlowBackupSerializer.serializeNotesBackupJson(toggled, 1_798_000_200_000L)
+        val restored = VoiceFlowBackupSerializer.parseNotesBackupJson(json).getOrThrow()
+        assertTrue(restored.first { it.id == "n1" }.starred)
+        assertTrue(restored.first { it.id == "n2" }.starred)
+
+        // Legacy note JSON without "starred" field defaults to false
+        val legacy = org.json.JSONObject()
+            .put("id", "old-1")
+            .put("text", "Old note")
+            .put("ts", 1_798_000_000_000L)
+        assertFalse(ScratchpadNote.fromJson(legacy)!!.starred)
+    }
 }

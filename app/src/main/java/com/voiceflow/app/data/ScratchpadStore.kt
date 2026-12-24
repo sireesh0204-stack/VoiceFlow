@@ -11,12 +11,14 @@ import java.util.UUID
 data class ScratchpadNote(
     val id: String,
     val text: String,
-    val createdEpochMs: Long
+    val createdEpochMs: Long,
+    val starred: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("text", text)
         put("ts", createdEpochMs)
+        put("starred", starred)
     }
 
     companion object {
@@ -26,7 +28,8 @@ data class ScratchpadNote(
             return ScratchpadNote(
                 id = obj.optString("id", UUID.randomUUID().toString()),
                 text = text,
-                createdEpochMs = obj.optLong("ts", 0L)
+                createdEpochMs = obj.optLong("ts", 0L),
+                starred = obj.optBoolean("starred", false)
             )
         }
     }
@@ -70,6 +73,11 @@ object ScratchpadReducer {
         }.sortedByDescending { it.createdEpochMs }
     }
 
+    fun toggleStar(existing: List<ScratchpadNote>, id: String): List<ScratchpadNote> =
+        existing.map { note ->
+            if (note.id == id) note.copy(starred = !note.starred) else note
+        }
+
     fun delete(existing: List<ScratchpadNote>, id: String): List<ScratchpadNote> =
         existing.filterNot { it.id == id }
 
@@ -103,6 +111,13 @@ class ScratchpadStore(
     }
 
     @Synchronized
+    fun toggleStar(id: String) {
+        val updated = ScratchpadReducer.toggleStar(_notes.value, id)
+        _notes.value = updated
+        persist(updated)
+    }
+
+    @Synchronized
     fun delete(id: String) {
         val updated = ScratchpadReducer.delete(_notes.value, id)
         _notes.value = updated
@@ -122,8 +137,11 @@ class ScratchpadStore(
         val mergedById = linkedMapOf<String, ScratchpadNote>()
         (_notes.value + incoming).forEach { note ->
             val prev = mergedById[note.id]
-            if (prev == null || note.createdEpochMs >= prev.createdEpochMs) {
+            if (prev == null) {
                 mergedById[note.id] = note
+            } else {
+                val newer = if (note.createdEpochMs >= prev.createdEpochMs) note else prev
+                mergedById[note.id] = newer.copy(starred = prev.starred || note.starred)
             }
         }
         val deduped = mergedById.values

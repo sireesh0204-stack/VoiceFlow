@@ -48,9 +48,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
@@ -80,17 +82,21 @@ import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -238,6 +244,7 @@ private fun QuickScratchpadScreen(
     var typedDraft by remember { mutableStateOf("") }
     var showTypeSheet by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    var showStarredOnly by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var showDrivePanel by remember { mutableStateOf(false) }
     var editingNoteId by remember { mutableStateOf<String?>(null) }
@@ -556,9 +563,11 @@ private fun QuickScratchpadScreen(
         }
     }
 
-    val filteredNotes = remember(notes, searchQuery) {
+    val starredCount = remember(notes) { notes.count { it.starred } }
+    val filteredNotes = remember(notes, searchQuery, showStarredOnly) {
+        val base = if (showStarredOnly) notes.filter { it.starred } else notes
         val q = searchQuery.trim()
-        if (q.isEmpty()) notes else notes.filter { it.text.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) base else base.filter { it.text.contains(q, ignoreCase = true) }
     }
 
     val activeModelLabel = config.activeVoiceModelId.ifBlank { "No model selected" }
@@ -639,7 +648,7 @@ private fun QuickScratchpadScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Notes",
+                    text = if (showStarredOnly) "Starred" else "Notes",
                     style = MaterialTheme.typography.headlineMedium,
                     color = VoiceFlowTokens.OnSurface,
                     fontWeight = FontWeight.SemiBold
@@ -653,7 +662,7 @@ private fun QuickScratchpadScreen(
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "${notes.size}",
+                        text = "${if (showStarredOnly) starredCount else notes.size}",
                         style = VoiceFlowTokens.MonoXs,
                         color = VoiceFlowTokens.SilverMuted
                     )
@@ -735,18 +744,29 @@ private fun QuickScratchpadScreen(
                     )
                 }
 
-                IconButton(
-                    onClick = {
-                        val msg = QuickScratchpadActivity.pinScratchpadShortcut(context)
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.size(36.dp)
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (showStarredOnly) VoiceFlowTokens.Warning.copy(alpha = 0.18f) else Color.Transparent
+                        )
+                        .then(
+                            if (showStarredOnly) {
+                                Modifier.border(1.dp, VoiceFlowTokens.Warning.copy(alpha = 0.48f), CircleShape)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .clickable { showStarredOnly = !showStarredOnly },
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PushPin,
-                        contentDescription = "Pin Notes to Home Screen",
-                        tint = VoiceFlowTokens.SilverMuted,
-                        modifier = Modifier.size(18.dp)
+                        imageVector = if (showStarredOnly) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (showStarredOnly) "Show all notes" else "Show starred notes",
+                        tint = if (showStarredOnly) VoiceFlowTokens.Warning else VoiceFlowTokens.SilverMuted,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
@@ -1039,21 +1059,33 @@ private fun QuickScratchpadScreen(
                         modifier = Modifier.padding(bottom = 110.dp)
                     ) {
                         Icon(
-                            imageVector = if (searchQuery.isBlank()) Icons.Rounded.Mic else Icons.Rounded.Search,
+                            imageVector = when {
+                                searchQuery.isNotBlank() -> Icons.Rounded.Search
+                                showStarredOnly -> Icons.Rounded.StarBorder
+                                else -> Icons.Rounded.Mic
+                            },
                             contentDescription = null,
-                            tint = VoiceFlowTokens.SilverSubtle,
+                            tint = if (showStarredOnly && searchQuery.isBlank()) {
+                                VoiceFlowTokens.Warning.copy(alpha = 0.78f)
+                            } else {
+                                VoiceFlowTokens.SilverSubtle
+                            },
                             modifier = Modifier.size(28.dp)
                         )
                         Text(
-                            text = if (searchQuery.isBlank()) "No notes yet" else "No matching notes",
+                            text = when {
+                                searchQuery.isNotBlank() -> "No matching notes"
+                                showStarredOnly -> "No starred notes yet"
+                                else -> "No notes yet"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             color = VoiceFlowTokens.SilverMuted
                         )
                         Text(
-                            text = if (searchQuery.isBlank()) {
-                                "Tap Speak Note below or start talking."
-                            } else {
-                                "Try a different search term."
+                            text = when {
+                                searchQuery.isNotBlank() -> "Try a different search term."
+                                showStarredOnly -> "Tap the star on a note or long-press any note to star it."
+                                else -> "Tap Speak Note below or start talking."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = VoiceFlowTokens.SilverSubtle
@@ -1068,7 +1100,11 @@ private fun QuickScratchpadScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(
                         top = 2.dp,
-                        bottom = if (activeMic || showTypeSheet) 230.dp else 104.dp
+                        bottom = when {
+                            editingNoteId != null -> 24.dp
+                            activeMic || showTypeSheet -> 230.dp
+                            else -> 104.dp
+                        }
                     )
                 ) {
                     items(filteredNotes, key = { it.id }) { note ->
@@ -1099,10 +1135,26 @@ private fun QuickScratchpadScreen(
                                 assigningProjectNoteId = null
                                 projectNameInput = ""
                             },
+                            onToggleStar = {
+                                val nextStarred = !note.starred
+                                app.scratchpad.toggleStar(note.id)
+                                showStatus(if (nextStarred) "Added to starred" else "Removed from starred")
+                            },
                             isEditing = isEditing,
                             editingDraft = if (isEditing) editingDraft else note.text,
                             isConverting = convertingId == note.id,
                             onStartEdit = {
+                                // Close any open new-note composer so a blank note never opens parallelly while editing
+                                showTypeSheet = false
+                                typedDraft = ""
+                                assigningProjectNoteId = null
+                                if (isDictatingForPad && draftText.isBlank()) {
+                                    DictationForegroundService.cancel(context)
+                                    isDictatingForPad = false
+                                    sawActiveStateForPad = false
+                                    DictationBus.externalCaptureActive = false
+                                    draftText = ""
+                                }
                                 editingNoteId = note.id
                                 editingDraft = note.text
                             },
@@ -1213,9 +1265,17 @@ private fun QuickScratchpadScreen(
         }
 
         // Floating Bottom Voice Capture Dock + Frosted Live Voice Sheet / Manual Type Sheet
-        Column(
+        // Hidden cleanly while editing an existing note so no blank note opens parallelly above the keyboard.
+        AnimatedVisibility(
+            visible = editingNoteId == null,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+        Column(
+            modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
@@ -1411,6 +1471,7 @@ private fun QuickScratchpadScreen(
                             if (showTypeSheet && !activeMic) Color.White.copy(alpha = 0.12f) else Color.Transparent
                         )
                         .clickable {
+                            editingNoteId = null
                             if (activeMic) {
                                 DictationForegroundService.cancel(context)
                                 isDictatingForPad = false
@@ -1576,6 +1637,7 @@ private fun QuickScratchpadScreen(
                 }
             }
         }
+        }
 
         // OLED dim veil while recording after 15s of inactivity (tap anywhere to brighten without stopping)
         AnimatedVisibility(
@@ -1680,6 +1742,7 @@ private fun DriveActionTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StitchNoteCard(
     note: ScratchpadNote,
@@ -1690,6 +1753,7 @@ private fun StitchNoteCard(
     onToggleAssignProject: () -> Unit,
     onProjectNameInputChange: (String) -> Unit,
     onAssignProject: (String) -> Unit,
+    onToggleStar: () -> Unit,
     isEditing: Boolean,
     editingDraft: String,
     isConverting: Boolean,
@@ -1701,6 +1765,7 @@ private fun StitchNoteCard(
     onCopy: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var showCardMenu by remember { mutableStateOf(false) }
     val timeLabel = remember(note.createdEpochMs) {
         formatNoteRelativeTime(note.createdEpochMs)
     }
@@ -1716,64 +1781,89 @@ private fun StitchNoteCard(
     val cardBorder = when {
         isEditing -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.34f)
         isMissingProject -> Color(0xFFEF4444).copy(alpha = 0.42f)
+        note.starred -> VoiceFlowTokens.Warning.copy(alpha = 0.32f)
         else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
     }
 
+    Box(modifier = Modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusLg))
             .background(cardBg)
             .border(1.dp, cardBorder, RoundedCornerShape(VoiceFlowTokens.RadiusLg))
-            .clickable(enabled = !isEditing, onClick = onStartEdit)
-            .padding(start = 16.dp, top = 14.dp, end = 10.dp, bottom = 8.dp),
+            .combinedClickable(
+                enabled = !isEditing,
+                onClick = onStartEdit,
+                onLongClick = { showCardMenu = true }
+            )
+            .padding(start = 16.dp, top = 10.dp, end = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (!isEditing) {
-            if (projectName != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f))
-                        .border(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.35f), CircleShape)
-                        .clickable(onClick = onToggleAssignProject)
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "[[$projectName]]",
-                        style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.SemiBold),
-                        color = VoiceFlowTokens.PrimaryLightBlue
-                    )
-                }
-            } else if (isMissingProject) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0xFFEF4444).copy(alpha = 0.16f))
-                        .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), CircleShape)
-                        .clickable(onClick = onToggleAssignProject)
-                        .padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEF4444)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "!",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (projectName != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f))
+                                .border(1.dp, VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.35f), CircleShape)
+                                .clickable(onClick = onToggleAssignProject)
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "[[$projectName]]",
+                                style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.SemiBold),
+                                color = VoiceFlowTokens.PrimaryLightBlue
+                            )
+                        }
+                    } else if (isMissingProject) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444).copy(alpha = 0.16f))
+                                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), CircleShape)
+                                .clickable(onClick = onToggleAssignProject)
+                                .padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "!",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            Text(
+                                text = "Add [[Project]]",
+                                style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFFCA5A5)
+                            )
+                        }
                     }
-                    Text(
-                        text = "Add [[Project]]",
-                        style = VoiceFlowTokens.MonoXs.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color(0xFFFCA5A5)
+                }
+                IconButton(
+                    onClick = onToggleStar,
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = if (note.starred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (note.starred) "Unstar note" else "Star note",
+                        tint = if (note.starred) VoiceFlowTokens.Warning else VoiceFlowTokens.SilverSubtle,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -1956,6 +2046,74 @@ private fun StitchNoteCard(
                 )
             }
         }
+    }
+    DropdownMenu(
+        expanded = showCardMenu,
+        onDismissRequest = { showCardMenu = false },
+        modifier = Modifier.background(LocalVoiceFlowPalette.current.dialogBackground)
+    ) {
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (note.starred) "Unstar Note" else "Star Note",
+                    color = VoiceFlowTokens.OnSurface
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (note.starred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = null,
+                    tint = VoiceFlowTokens.Warning
+                )
+            },
+            onClick = {
+                showCardMenu = false
+                onToggleStar()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Edit Note", color = VoiceFlowTokens.OnSurface) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = null,
+                    tint = VoiceFlowTokens.SilverMuted
+                )
+            },
+            onClick = {
+                showCardMenu = false
+                onStartEdit()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Copy", color = VoiceFlowTokens.OnSurface) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    tint = VoiceFlowTokens.SilverMuted
+                )
+            },
+            onClick = {
+                showCardMenu = false
+                onCopy()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Delete", color = VoiceFlowTokens.ErrorLight) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = VoiceFlowTokens.ErrorLight
+                )
+            },
+            onClick = {
+                showCardMenu = false
+                onDelete()
+            }
+        )
+    }
     }
 }
 
