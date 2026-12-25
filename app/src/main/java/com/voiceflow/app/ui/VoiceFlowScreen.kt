@@ -16,7 +16,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -26,15 +28,19 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +53,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -55,7 +62,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.StarHalf
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BarChart
@@ -68,23 +75,24 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.PanToolAlt
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarHalf
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Timelapse
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.AlertDialog
@@ -119,19 +127,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -150,7 +165,6 @@ import com.voiceflow.app.data.KeyboardPillId
 import com.voiceflow.app.data.LocalModelCatalog
 import com.voiceflow.app.data.LocalModelSpec
 import com.voiceflow.app.data.ModelPricingCatalog
-import com.voiceflow.app.data.OrbitExistingTextBehavior
 import com.voiceflow.app.data.ProviderPreset
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.ThinkingEffort
@@ -214,6 +228,9 @@ fun VoiceFlowScreen(
     val usageRecords by app.usageStats.records.collectAsState()
     val localDownloadStates by app.localModels.states.collectAsState()
     val savedSnippets by app.snippets.snippets.collectAsState()
+    val scratchpadNotes by app.scratchpad.notes.collectAsState()
+    val totalNotesCount = scratchpadNotes.size
+    val starredNotesCount = remember(scratchpadNotes) { scratchpadNotes.count { it.starred } }
     val scope = rememberCoroutineScope()
     val discoveryService = remember { ModelDiscoveryService(app.httpClient) }
 
@@ -331,6 +348,9 @@ fun VoiceFlowScreen(
                         Text(
                             text = "VoiceFlow",
                             style = MaterialTheme.typography.headlineMedium,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
                             color = VoiceFlowTokens.OnSurface
                         )
                         Row(
@@ -348,16 +368,16 @@ fun VoiceFlowScreen(
                             )
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
                                     .background(dotColor)
                             )
                             Text(
                                 text = when {
                                     !config.masterEnabled -> "Paused · Toggle on or use Quick Tile"
-                                    isFullyReady -> "Ready · Floats on any text field"
+                                    isFullyReady -> "Ready · Keyboard, Notes & Share Sheet"
                                     !permissions.allCoreGranted -> "Permissions needed"
-                                    else -> "Add an API key to dictate"
+                                    else -> "Add a key or local model"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = VoiceFlowTokens.SilverMuted,
@@ -426,10 +446,17 @@ fun VoiceFlowScreen(
                 }
             }
 
-            // 3-Tab Body with lightweight 120Hz crossfade & preserved per-tab scroll state
+            // 4-Tab Body with directional 20.dp horizontal slide + fade & preserved per-tab scroll state
+            val tabSlidePx = with(density) { 20.dp.roundToPx() }
             AnimatedContent(
                 targetState = selectedTab,
-                transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(90)) },
+                transitionSpec = {
+                    val forward = targetState.ordinal > initialState.ordinal
+                    val enterX = if (forward) tabSlidePx else -tabSlidePx
+                    val exitX = if (forward) -tabSlidePx else tabSlidePx
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(180)) { enterX }) togetherWith
+                        (fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { exitX })
+                },
                 modifier = Modifier.weight(1f),
                 label = "main_tab_content"
             ) { tab ->
@@ -467,9 +494,22 @@ fun VoiceFlowScreen(
                                 )
                             }
 
+                            // 1-Tap Quick Actions Row (Switch Keyboard + Open Notes with live counts)
+                            HomeQuickActionsRow(
+                                keyboardEnabled = permissions.hasImeEnabled,
+                                totalNotes = totalNotesCount,
+                                starredNotes = starredNotesCount,
+                                onSwitchKeyboard = {
+                                    if (permissions.hasImeEnabled) onSwitchKeyboard() else onRequestKeyboard()
+                                },
+                                onOpenNotes = onOpenQuickScratchpad
+                            )
+
                             // Active Models 2-Column Glance Row (exact Stitch structure)
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 ActiveModelGlanceCard(
@@ -483,7 +523,9 @@ fun VoiceFlowScreen(
                                             isVoiceModel = true
                                         )
                                     } else null,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
                                     onClick = { selectedTab = VoiceFlowTab.MODELS }
                                 )
                                 ActiveModelGlanceCard(
@@ -497,12 +539,14 @@ fun VoiceFlowScreen(
                                             isVoiceModel = false
                                         )
                                     } else null,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
                                     onClick = { selectedTab = VoiceFlowTab.MODELS }
                                 )
                             }
 
-                            // 2x2 Minimal Smoked-Glass Gesture Legend Grid (exact Stitch structure)
+                            // 2x2 Minimal Smoked-Glass Entry-Point Legend Grid
                             GestureLegendGrid()
 
                             // Live Sandbox Card
@@ -515,16 +559,45 @@ fun VoiceFlowScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "Live Sandbox",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = VoiceFlowTokens.OnSurface
-                                    )
-                                    Text(
-                                        text = voiceTransportBadge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = VoiceFlowTokens.LiveWsMint
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Live Sandbox",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = VoiceFlowTokens.OnSurface
+                                        )
+                                        Text(
+                                            text = "Tap a box and switch to VoiceFlow Keyboard",
+                                            fontSize = 11.sp,
+                                            color = VoiceFlowTokens.SilverSubtle
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(VoiceFlowTokens.PillShape)
+                                            .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.14f))
+                                            .border(
+                                                0.8.dp,
+                                                VoiceFlowTokens.LiveWsMint.copy(alpha = 0.35f),
+                                                VoiceFlowTokens.PillShape
+                                            )
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(VoiceFlowTokens.LiveWsMint)
+                                        )
+                                        Text(
+                                            text = voiceTransportBadge,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = VoiceFlowTokens.LiveWsMint
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.height(12.dp))
 
@@ -537,7 +610,7 @@ fun VoiceFlowScreen(
                                 OutlinedTextField(
                                     value = sandboxMessage,
                                     onValueChange = { sandboxMessage = it },
-                                    placeholder = { Text("Tap the floating pill to dictate or long-hold to rewrite...") },
+                                    placeholder = { Text("Switch to VoiceFlow Keyboard to dictate or rewrite...") },
                                     minLines = 2,
                                     maxLines = 4,
                                     shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
@@ -555,7 +628,7 @@ fun VoiceFlowScreen(
                                 OutlinedTextField(
                                     value = sandboxSearch,
                                     onValueChange = { sandboxSearch = it },
-                                    placeholder = { Text("Dictate a quick query...") },
+                                    placeholder = { Text("Try VoiceFlow Keyboard voice search...") },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Rounded.Search,
@@ -581,11 +654,36 @@ fun VoiceFlowScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = "Recent",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = VoiceFlowTokens.OnSurface
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Recent",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = VoiceFlowTokens.OnSurface
+                                        )
+                                        if (historyEntries.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(VoiceFlowTokens.PillShape)
+                                                    .background(LocalVoiceFlowPalette.current.glassSubFill)
+                                                    .border(
+                                                        0.8.dp,
+                                                        VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
+                                                        VoiceFlowTokens.PillShape
+                                                    )
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${historyEntries.size}",
+                                                    style = VoiceFlowTokens.MonoXs,
+                                                    fontSize = 10.5.sp,
+                                                    color = VoiceFlowTokens.SilverMuted
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (historyEntries.isNotEmpty()) {
                                         Text(
                                             text = "Clear all",
@@ -593,7 +691,7 @@ fun VoiceFlowScreen(
                                             color = VoiceFlowTokens.SilverAccent,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
+                                                .vfPressScaleClickable {
                                                     app.history.clearAll()
                                                     statusBanner = "History cleared" to false
                                                 }
@@ -761,7 +859,7 @@ fun VoiceFlowScreen(
                                                 }
                                                 "Free ₹0 · Offline ($dlCount/${LocalModelCatalog.VOICE_MODELS.size} downloaded)"
                                             } else {
-                                                "${profile.voiceModels.size} transcribe models"
+                                                "${profile.voiceModels.size} transcribe ${if (profile.voiceModels.size == 1) "model" else "models"}"
                                             },
                                             canDelete = !ApiProviderProfile.isBuiltInId(profile.id),
                                             onToggleExpand = {
@@ -890,7 +988,7 @@ fun VoiceFlowScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-                                        .background(VoiceFlowTokens.SmokedGlassSubFill)
+                                        .background(LocalVoiceFlowPalette.current.glassSubFill)
                                         .clickable {
                                             val next = !config.useDifferentRewriteProvider
                                             app.settings.setUseDifferentRewriteProvider(next)
@@ -1007,7 +1105,7 @@ fun VoiceFlowScreen(
                                                     }
                                                     "Free ₹0 · Offline ($dlCount/${LocalModelCatalog.REWRITE_MODELS.size} downloaded)"
                                                 } else {
-                                                    "${profile.rewriteModels.size} rewrite models"
+                                                    "${profile.rewriteModels.size} rewrite ${if (profile.rewriteModels.size == 1) "model" else "models"}"
                                                 },
                                                 canDelete = !ApiProviderProfile.isBuiltInId(profile.id),
                                                 onToggleExpand = {
@@ -1161,6 +1259,7 @@ fun VoiceFlowScreen(
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .vfPressScaleClickable { app.settings.setAppThemeMode(mode) }
                                                 .clip(RoundedCornerShape(VoiceFlowTokens.RadiusMd))
                                                 .background(
                                                     if (selected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f)
@@ -1172,7 +1271,6 @@ fun VoiceFlowScreen(
                                                     else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
                                                     RoundedCornerShape(VoiceFlowTokens.RadiusMd)
                                                 )
-                                                .clickable { app.settings.setAppThemeMode(mode) }
                                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1216,6 +1314,7 @@ fun VoiceFlowScreen(
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .vfPressScaleClickable { app.settings.setKeyboardHeightMode(mode) }
                                                 .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
                                                 .background(
                                                     if (selected) VoiceFlowTokens.GeminiBlueDeep
@@ -1227,7 +1326,6 @@ fun VoiceFlowScreen(
                                                     else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
                                                     RoundedCornerShape(VoiceFlowTokens.RadiusSm)
                                                 )
-                                                .clickable { app.settings.setKeyboardHeightMode(mode) }
                                                 .padding(vertical = 8.dp, horizontal = 6.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
@@ -1380,11 +1478,17 @@ fun VoiceFlowScreen(
                                     shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = VoiceFlowTokens.GeminiBlueDeep,
-                                        contentColor = Color.White
+                                        contentColor = Color.White,
+                                        disabledContainerColor = VoiceFlowTokens.SurfaceCardHighest.copy(alpha = 0.78f),
+                                        disabledContentColor = VoiceFlowTokens.SilverMuted.copy(alpha = 0.88f)
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Save Snippet", style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        text = "Save Snippet",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
 
                                 if (savedSnippets.isNotEmpty()) {
@@ -1762,31 +1866,59 @@ fun VoiceFlowScreen(
                                 PermissionRow("Battery (Optional · App Info)", permissions.isIgnoringBatteryOptimizations, "Open", onRequestBatteryUnrestricted)
 
                                 Spacer(Modifier.height(10.dp))
-                                Box(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-                                        .background(VoiceFlowTokens.SmokedInputFill)
-                                        .border(1.dp, VoiceFlowTokens.SilverAccent.copy(alpha = 0.08f), RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-                                        .padding(10.dp)
+                                        .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.08f))
+                                        .border(
+                                            1.dp,
+                                            VoiceFlowTokens.LiveWsMint.copy(alpha = 0.24f),
+                                            RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+                                        )
+                                        .padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.VerifiedUser,
+                                            contentDescription = null,
+                                            tint = VoiceFlowTokens.LiveWsMint,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "100% Bank-Safe · Zero Accessibility",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = VoiceFlowTokens.LiveWsMint
+                                        )
+                                    }
                                     Text(
-                                        text = "100% Bank-Safe · Zero Accessibility: Tap Android's keyboard switch icon for VoiceFlow Keyboard (live dictation, tones & pinned clipboard). Highlight text anywhere → tap \"VoiceFlow\" in the popup menu. Share any browser/Reddit/Medium article → \"Summarize with VoiceFlow\" for a full-article TL;DR + bullets.",
+                                        text = "Switch to VoiceFlow Keyboard for live dictation, tones, notes, and pinned clipboard. Select text anywhere and tap \"VoiceFlow\" in the popup menu, or share any browser, Reddit, or Medium article to \"Summarize with VoiceFlow\".",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = VoiceFlowTokens.SilverMuted
+                                        color = VoiceFlowTokens.SilverMuted,
+                                        lineHeight = 17.sp
                                     )
                                 }
                             }
 
-                            // Long-Hold 5-Action Orbit Card (Polish, Pro, Casual, Summarize, Clipboard)
+                            // Tone & Action Suite Preview Card (Polish, Pro, Casual, Summarize, Clipboard)
                             SmokedGlassSurface(
                                 cornerRadius = VoiceFlowTokens.RadiusXl,
                                 contentPadding = 16.dp
                             ) {
                                 Text(
-                                    text = "Long-Hold 5-Action Orbit",
+                                    text = "Tone & Action Suite",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = VoiceFlowTokens.OnSurface
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "5 core actions powering the VoiceFlow Keyboard Tones deck and Share / Text-Selection Action Sheet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VoiceFlowTokens.SilverMuted
                                 )
                                 Spacer(Modifier.height(12.dp))
 
@@ -1827,56 +1959,33 @@ fun VoiceFlowScreen(
 
                                 Spacer(Modifier.height(10.dp))
                                 FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    OrbitExistingTextBehavior.entries.forEach { behavior ->
-                                        val shortText = when (behavior) {
-                                            OrbitExistingTextBehavior.REWRITE_EXISTING_OR_DICTATE -> "Rewrite typed text"
-                                            OrbitExistingTextBehavior.ALWAYS_DICTATE -> "Always dictate"
+                                    listOf(
+                                        "Keyboard Tones",
+                                        "Select Text Menu",
+                                        "Share Article Sheet"
+                                    ).forEach { triggerLabel ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(VoiceFlowTokens.PillShape)
+                                                .background(LocalVoiceFlowPalette.current.glassSubFill)
+                                                .border(
+                                                    0.8.dp,
+                                                    VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f),
+                                                    VoiceFlowTokens.PillShape
+                                                )
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = triggerLabel,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = VoiceFlowTokens.SilverMuted
+                                            )
                                         }
-                                        FilterChip(
-                                            selected = config.orbitExistingTextBehavior == behavior,
-                                            onClick = { app.settings.setOrbitExistingTextBehavior(behavior) },
-                                            colors = smokedChipColors(),
-                                            shape = RoundedCornerShape(VoiceFlowTokens.RadiusSm),
-                                            label = { Text(shortText, style = MaterialTheme.typography.labelSmall) }
-                                        )
                                     }
-                                }
-
-                                Spacer(Modifier.height(10.dp))
-                                GlassHairlineDivider()
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Show in Browsers & Reading",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = VoiceFlowTokens.OnSurface
-                                        )
-                                        Text(
-                                            text = "Wake the floating orb while reading blogs so you can Summarize or open Clipboard",
-                                            fontSize = 11.sp,
-                                            color = VoiceFlowTokens.SilverMuted
-                                        )
-                                    }
-                                    Spacer(Modifier.width(10.dp))
-                                    Switch(
-                                        checked = config.showInBrowsers,
-                                        onCheckedChange = { app.settings.setShowInBrowsers(it) },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = Color.White,
-                                            checkedTrackColor = VoiceFlowTokens.GeminiBlueDeep,
-                                            uncheckedThumbColor = VoiceFlowTokens.SilverMuted,
-                                            uncheckedTrackColor = VoiceFlowTokens.SurfaceCardHighest,
-                                            uncheckedBorderColor = VoiceFlowTokens.OutlineVariant
-                                        )
-                                    )
                                 }
                             }
 
@@ -1912,7 +2021,7 @@ fun VoiceFlowScreen(
                                                     .clip(RoundedCornerShape(VoiceFlowTokens.RadiusXs))
                                                     .background(
                                                         if (sel) VoiceFlowTokens.GeminiBlueDeep
-                                                        else VoiceFlowTokens.SmokedGlassSubFill
+                                                        else LocalVoiceFlowPalette.current.glassSubFill
                                                     )
                                                     .border(
                                                         1.dp,
@@ -2020,7 +2129,7 @@ fun VoiceFlowScreen(
             }
         }
 
-        // Floating Liquid Glass 3-Tab Pill Dock (exact Stitch Prismatic Smoked Graphite styling)
+        // Floating Liquid Glass 4-Tab Pill Dock (exact Stitch Prismatic Smoked Graphite styling)
         AnimatedVisibility(
             visible = !imeVisible,
             enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
@@ -2198,7 +2307,12 @@ private fun LiquidGlassDockBar(
     showModelsBadge: Boolean,
     onSelect: (VoiceFlowTab) -> Unit
 ) {
-    Row(
+    val palette = LocalVoiceFlowPalette.current
+    val haptic = LocalHapticFeedback.current
+    val tabs = VoiceFlowTab.entries
+    val tabGap = 4.dp
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .shadow(
@@ -2208,89 +2322,282 @@ private fun LiquidGlassDockBar(
                 spotColor = Color.Black
             )
             .clip(VoiceFlowTokens.PillShape)
-            .background(LocalVoiceFlowPalette.current.dockFillBrush)
-            .border(1.dp, LocalVoiceFlowPalette.current.dockRimBrush, VoiceFlowTokens.PillShape)
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .background(palette.dockFillBrush)
+            .border(1.dp, palette.dockRimBrush, VoiceFlowTokens.PillShape)
+            .padding(6.dp)
     ) {
-        VoiceFlowTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            val showDot = (tab == VoiceFlowTab.SETTINGS && showSettingsBadge) ||
-                (tab == VoiceFlowTab.MODELS && showModelsBadge)
-            val pillBg by animateColorAsState(
-                targetValue = if (selected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.92f) else Color.Transparent,
-                animationSpec = tween(140),
-                label = "dock_bg_${tab.name}"
-            )
-            val contentTint by animateColorAsState(
-                targetValue = if (selected) Color.White else VoiceFlowTokens.SilverMuted,
-                animationSpec = tween(140),
-                label = "dock_tint_${tab.name}"
-            )
-            val interactionSource = remember { MutableInteractionSource() }
+        val pillWidth = (maxWidth - tabGap * (tabs.size - 1)) / tabs.size
+        val indicatorOffsetX by animateDpAsState(
+            targetValue = (pillWidth + tabGap) * selectedTab.ordinal,
+            animationSpec = spring(
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "dock_active_pill_x"
+        )
 
-            Column(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            // Sliding spring active pill highlight (zero hardcoded widths/heights)
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .then(
-                        if (selected) {
-                            Modifier.shadow(
-                                elevation = 10.dp,
-                                shape = VoiceFlowTokens.PillShape,
-                                ambientColor = VoiceFlowTokens.GeminiBlueDeep,
-                                spotColor = VoiceFlowTokens.GeminiBlueDeep
-                            )
-                        } else {
-                            Modifier
-                        }
+                    .offset { IntOffset(indicatorOffsetX.roundToPx(), 0) }
+                    .width(pillWidth)
+                    .fillMaxHeight()
+                    .shadow(
+                        elevation = 10.dp,
+                        shape = VoiceFlowTokens.PillShape,
+                        ambientColor = VoiceFlowTokens.GeminiBlueDeep,
+                        spotColor = VoiceFlowTokens.GeminiBlueDeep
                     )
                     .clip(VoiceFlowTokens.PillShape)
-                    .background(pillBg)
-                    .then(
-                        if (selected) {
-                            Modifier.border(
-                                1.dp,
-                                Brush.verticalGradient(
-                                    listOf(Color.White.copy(alpha = 0.36f), Color.Transparent)
-                                ),
-                                VoiceFlowTokens.PillShape
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                VoiceFlowTokens.GeminiBlue.copy(alpha = 0.96f),
+                                VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.94f)
                             )
-                        } else {
-                            Modifier
-                        }
+                        )
                     )
-                    .clickable(interactionSource = interactionSource, indication = null) { onSelect(tab) }
-                    .padding(vertical = 8.dp, horizontal = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.06f))
+                        ),
+                        VoiceFlowTokens.PillShape
+                    )
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(tabGap),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = tab.label,
-                        tint = contentTint,
-                        modifier = Modifier.size(18.dp)
+                tabs.forEach { tab ->
+                    val selected = tab == selectedTab
+                    val showDot = (tab == VoiceFlowTab.SETTINGS && showSettingsBadge) ||
+                        (tab == VoiceFlowTab.MODELS && showModelsBadge)
+                    val contentTint by animateColorAsState(
+                        targetValue = if (selected) Color.White else VoiceFlowTokens.SilverMuted,
+                        animationSpec = tween(160),
+                        label = "dock_tint_${tab.name}"
                     )
-                    if (showDot) {
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 1.0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.72f,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "dock_icon_scale_${tab.name}"
+                    )
+                    val interactionSource = remember { MutableInteractionSource() }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(VoiceFlowTokens.PillShape)
+                            .clickable(interactionSource = interactionSource, indication = null) {
+                                if (tab != selectedTab) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onSelect(tab)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
                         Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 3.dp, y = (-2).dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(VoiceFlowTokens.Warning)
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = contentTint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            if (showDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 3.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(VoiceFlowTokens.Warning)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = contentTint,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(Modifier.height(2.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeQuickActionsRow(
+    keyboardEnabled: Boolean,
+    totalNotes: Int,
+    starredNotes: Int,
+    onSwitchKeyboard: () -> Unit,
+    onOpenNotes: () -> Unit
+) {
+    val palette = LocalVoiceFlowPalette.current
+    val notesSubtitle = remember(totalNotes, starredNotes) {
+        buildAnnotatedString {
+            when {
+                totalNotes == 0 -> append("Voice scratchpad")
+                starredNotes > 0 -> {
+                    append("$totalNotes ${if (totalNotes == 1) "note" else "notes"} · ")
+                    withStyle(SpanStyle(color = Color(0xFFFBBF24), fontWeight = FontWeight.SemiBold)) {
+                        append("★ $starredNotes")
+                    }
+                }
+                else -> append("$totalNotes ${if (totalNotes == 1) "note" else "notes"} saved")
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 1-Tap Switch Keyboard Card
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .vfPressScaleClickable(onClick = onSwitchKeyboard)
+                .clip(RoundedCornerShape(VoiceFlowTokens.RadiusLg))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f),
+                            palette.glassSubFill
+                        )
+                    )
+                )
+                .border(
+                    1.dp,
+                    VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.30f),
+                    RoundedCornerShape(VoiceFlowTokens.RadiusLg)
+                )
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.36f))
+                    .border(
+                        0.8.dp,
+                        VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.35f),
+                        RoundedCornerShape(11.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Keyboard,
+                    contentDescription = "Switch Keyboard",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
                 Text(
-                    text = tab.label,
-                    fontSize = 11.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = contentTint,
+                    text = if (keyboardEnabled) "Switch Keyboard" else "Enable Keyboard",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = VoiceFlowTokens.OnSurface,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (keyboardEnabled) "Voice & tones" else "Tap to turn on",
+                    fontSize = 11.sp,
+                    color = if (keyboardEnabled) VoiceFlowTokens.PrimaryLightBlue else VoiceFlowTokens.Warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 1-Tap Open Notes Card with live total + starred counts
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .vfPressScaleClickable(onClick = onOpenNotes)
+                .clip(RoundedCornerShape(VoiceFlowTokens.RadiusLg))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            VoiceFlowTokens.LiveWsMint.copy(alpha = 0.16f),
+                            palette.glassSubFill
+                        )
+                    )
+                )
+                .border(
+                    1.dp,
+                    VoiceFlowTokens.LiveWsMint.copy(alpha = 0.28f),
+                    RoundedCornerShape(VoiceFlowTokens.RadiusLg)
+                )
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.20f))
+                    .border(
+                        0.8.dp,
+                        VoiceFlowTokens.LiveWsMint.copy(alpha = 0.35f),
+                        RoundedCornerShape(11.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.EditNote,
+                    contentDescription = "Open Notes",
+                    tint = VoiceFlowTokens.LiveWsMint,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = "Open Notes",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = VoiceFlowTokens.OnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = notesSubtitle,
+                    fontSize = 11.sp,
+                    color = VoiceFlowTokens.SilverMuted,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -2308,7 +2615,7 @@ private fun ActiveModelGlanceCard(
     onClick: () -> Unit
 ) {
     SmokedGlassSurface(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.vfPressScaleClickable(onClick = onClick),
         cornerRadius = VoiceFlowTokens.RadiusMd,
         contentPadding = 12.dp,
         animateSize = false
@@ -2323,26 +2630,36 @@ private fun ActiveModelGlanceCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = VoiceFlowTokens.SilverMuted
             )
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = VoiceFlowTokens.SilverAccent,
-                modifier = Modifier.size(16.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = VoiceFlowTokens.PrimaryLightBlue,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
         Text(
             text = modelId,
-            style = VoiceFlowTokens.MonoXs,
+            style = VoiceFlowTokens.MonoXs.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+            fontWeight = FontWeight.Medium,
             color = VoiceFlowTokens.OnSurface,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
         if (!priceBadge.isNullOrBlank()) {
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 text = priceBadge,
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = VoiceFlowTokens.LiveWsMint,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -2354,8 +2671,14 @@ private fun ActiveModelGlanceCard(
 @Composable
 private fun GestureLegendGrid() {
     val rows = listOf(
-        Pair(Icons.Rounded.TouchApp to "⌨ Switch · Voice", Icons.Rounded.PanToolAlt to "Select · VoiceFlow"),
-        Pair(Icons.AutoMirrored.Rounded.Undo to "Share · Full Summary", Icons.Rounded.Timelapse to "Clips · Pinned Vault")
+        Pair(
+            Triple(Icons.Rounded.Keyboard, "Keyboard · Live Voice", VoiceFlowTokens.PrimaryLightBlue),
+            Triple(Icons.Rounded.TouchApp, "Select Text · Rewrite", VoiceFlowTokens.TonePolish)
+        ),
+        Pair(
+            Triple(Icons.Rounded.Share, "Share Link · Summary", VoiceFlowTokens.ToneCompact),
+            Triple(Icons.Rounded.ContentPaste, "Vault · Pinned Clips", VoiceFlowTokens.LiveWsMint)
+        )
     )
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { (left, right) ->
@@ -2363,8 +2686,8 @@ private fun GestureLegendGrid() {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                GestureCell(left.first, left.second, Modifier.weight(1f))
-                GestureCell(right.first, right.second, Modifier.weight(1f))
+                GestureCell(left.first, left.second, left.third, Modifier.weight(1f))
+                GestureCell(right.first, right.second, right.third, Modifier.weight(1f))
             }
         }
     }
@@ -2374,6 +2697,7 @@ private fun GestureLegendGrid() {
 private fun GestureCell(
     icon: ImageVector,
     label: String,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     SmokedGlassSubBox(
@@ -2383,19 +2707,28 @@ private fun GestureCell(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 9.dp),
+                .padding(horizontal = 9.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = VoiceFlowTokens.SilverAccent,
-                modifier = Modifier.size(14.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
                 color = VoiceFlowTokens.OnSurface,
                 maxLines = 1,
                 softWrap = false,
@@ -2448,7 +2781,7 @@ private fun SetupAlertCard(
             text = buildString {
                 if (!permissionsReady) append("Enable Keyboard & Mic permissions")
                 if (!permissionsReady && !apiKeyReady) append(" · ")
-                if (!apiKeyReady) append("Save your API key")
+                if (!apiKeyReady) append("Save an API key or download a local model")
             },
             style = MaterialTheme.typography.bodySmall,
             color = VoiceFlowTokens.SilverMuted
@@ -2695,11 +3028,11 @@ private fun CompactSmokedAction(
     icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
-    val bg = if (isAccent) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.28f)
+    val bg = if (isAccent) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.88f)
     else VoiceFlowTokens.SurfaceCardHighest.copy(alpha = 0.85f)
-    val borderColor = if (isAccent) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.42f)
-    else VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
-    val textColor = if (isAccent) VoiceFlowTokens.PrimaryLightBlue else VoiceFlowTokens.OnSurface
+    val borderColor = if (isAccent) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.68f)
+    else VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f)
+    val textColor = if (isAccent) Color.White else VoiceFlowTokens.SilverMuted
 
     Row(
         modifier = Modifier
@@ -2822,18 +3155,18 @@ private fun ModelDropdownPicker(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .vfPressScaleClickable(enabled = models.isNotEmpty()) {
+                searchQuery = ""
+                expanded = true
+            }
             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-            .background(VoiceFlowTokens.SmokedInputFill)
+            .background(LocalVoiceFlowPalette.current.inputFill)
             .border(
                 1.dp,
                 if (expanded) VoiceFlowTokens.PrimaryLightBlue
                 else VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f),
                 RoundedCornerShape(VoiceFlowTokens.RadiusSm)
             )
-            .clickable(enabled = models.isNotEmpty()) {
-                searchQuery = ""
-                expanded = true
-            }
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
@@ -2951,7 +3284,7 @@ private fun ModelDropdownPicker(
                         }
                     }
 
-                    // Keyword search box (suppressed from spawning VoiceFlow floating pill!)
+                    // Keyword search box
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -3027,7 +3360,7 @@ private fun ModelDropdownPicker(
                                         .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
                                         .background(
                                             if (isSelected) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.24f)
-                                            else VoiceFlowTokens.SmokedGlassSubFill
+                                            else LocalVoiceFlowPalette.current.glassSubFill
                                         )
                                         .border(
                                             1.dp,
@@ -3220,7 +3553,7 @@ private fun OrbitJewelConstellationPreview(
             .fillMaxWidth()
             .height(boxHeight)
             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusMd))
-            .background(VoiceFlowTokens.SmokedInputFill)
+            .background(LocalVoiceFlowPalette.current.inputFill)
             .border(1.dp, VoiceFlowTokens.SilverAccent.copy(alpha = 0.10f), RoundedCornerShape(VoiceFlowTokens.RadiusMd)),
         contentAlignment = Alignment.Center
     ) {
@@ -3304,7 +3637,7 @@ private fun ProviderEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF121620),
+        containerColor = LocalVoiceFlowPalette.current.dialogBackground,
         titleContentColor = VoiceFlowTokens.OnSurface,
         textContentColor = VoiceFlowTokens.OnSurface,
         title = {
@@ -3342,7 +3675,7 @@ private fun ProviderEditorDialog(
 
                 Text("Protocol", style = MaterialTheme.typography.labelSmall, color = VoiceFlowTokens.SilverMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ApiProviderType.entries.forEach { t ->
+                    listOf(ApiProviderType.GEMINI, ApiProviderType.OPENAI_COMPATIBLE).forEach { t ->
                         FilterChip(
                             selected = type == t,
                             onClick = { type = t },
@@ -3441,6 +3774,7 @@ private fun ProviderEditorDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThinkingEffortSelector(
     selectedEffort: ThinkingEffort,
@@ -3453,9 +3787,9 @@ private fun ThinkingEffortSelector(
             style = MaterialTheme.typography.labelSmall,
             color = VoiceFlowTokens.SilverMuted
         )
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ThinkingEffort.entries.forEach { effort ->
                 FilterChip(
@@ -3521,9 +3855,11 @@ private fun UsageStatsTabContent(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = ModelPricingCatalog.formatInr(snapshot.filtered.totalInr),
-                    fontSize = 28.sp,
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.Bold,
-                    color = VoiceFlowTokens.OnSurface
+                    letterSpacing = (-0.5).sp,
+                    color = VoiceFlowTokens.OnSurface,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
@@ -3604,7 +3940,12 @@ private fun UsageStatsTabContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-                            .background(VoiceFlowTokens.SmokedGlassSubFill)
+                            .background(LocalVoiceFlowPalette.current.glassSubFill)
+                            .border(
+                                0.8.dp,
+                                VoiceFlowTokens.SilverAccent.copy(alpha = 0.10f),
+                                RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+                            )
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -3664,7 +4005,12 @@ private fun UsageStatsTabContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
-                            .background(VoiceFlowTokens.SmokedGlassSubFill)
+                            .background(LocalVoiceFlowPalette.current.glassSubFill)
+                            .border(
+                                0.8.dp,
+                                VoiceFlowTokens.SilverAccent.copy(alpha = 0.10f),
+                                RoundedCornerShape(VoiceFlowTokens.RadiusSm)
+                            )
                             .padding(10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -3769,7 +4115,7 @@ private fun ProviderAccordionCard(
             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusMd))
             .background(
                 if (isActive) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.14f)
-                else VoiceFlowTokens.SmokedGlassSubFill
+                else LocalVoiceFlowPalette.current.glassSubFill
             )
             .border(
                 width = 1.dp,
@@ -3782,7 +4128,7 @@ private fun ProviderAccordionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggleExpand)
+                .vfPressScaleClickable(pressedScale = 0.985f, onClick = onToggleExpand)
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -4038,7 +4384,7 @@ private fun LocalModelDownloadRow(
             .clip(RoundedCornerShape(VoiceFlowTokens.RadiusSm))
             .background(
                 if (isSelected && isDownloaded) VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.22f)
-                else VoiceFlowTokens.SmokedInputFill
+                else LocalVoiceFlowPalette.current.inputFill
             )
             .border(
                 1.dp,
@@ -4233,7 +4579,7 @@ private fun StarRatingRow(rating: Float) {
         for (i in 1..5) {
             val icon = when {
                 rating >= i -> Icons.Rounded.Star
-                rating >= i - 0.5f -> Icons.Rounded.StarHalf
+                rating >= i - 0.5f -> Icons.AutoMirrored.Rounded.StarHalf
                 else -> Icons.Rounded.StarOutline
             }
             Icon(
@@ -4251,4 +4597,40 @@ private fun StarRatingRow(rating: Float) {
             color = VoiceFlowTokens.SilverAccent
         )
     }
+}
+
+/**
+ * Self-contained tactile spring-press clickable with subtle haptic feedback
+ * and GPU-only graphicsLayer scaling (zero layout thrash at 120Hz).
+ */
+internal fun Modifier.vfPressScaleClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.965f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.62f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "vf_press_scale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            alpha = if (pressed && enabled) 0.93f else 1f
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled
+        ) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        }
 }

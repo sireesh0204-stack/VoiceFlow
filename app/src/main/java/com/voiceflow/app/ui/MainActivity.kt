@@ -31,6 +31,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import com.voiceflow.app.BuildConfig
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.VoiceFlowBackupSerializer
 import com.voiceflow.app.sync.LocalFolderSyncManager
@@ -119,8 +120,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Prevent screenshots, screen recording, and Recents previews from capturing API keys or history
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        // Prevent screenshots, screen recording, and Recents previews in release builds while allowing debug QA captures
+        if (!BuildConfig.DEBUG) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)

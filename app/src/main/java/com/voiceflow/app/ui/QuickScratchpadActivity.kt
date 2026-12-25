@@ -40,13 +40,21 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -120,14 +128,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -135,12 +151,14 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.documentfile.provider.DocumentFile
+import com.voiceflow.app.BuildConfig
 import com.voiceflow.app.R
 import com.voiceflow.app.VoiceFlowApp
 import com.voiceflow.app.data.ApiProviderType
 import com.voiceflow.app.data.ObsidianProjectLinkFormatter
 import com.voiceflow.app.data.RefinementStyle
 import com.voiceflow.app.data.ScratchpadNote
+import com.voiceflow.app.data.ScratchpadReducer
 import com.voiceflow.app.data.UsageCallType
 import com.voiceflow.app.data.VoiceFlowBackupSerializer
 import com.voiceflow.app.provider.PhraseRewriteService
@@ -169,7 +187,9 @@ class QuickScratchpadActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (!BuildConfig.DEBUG) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -229,12 +249,19 @@ class QuickScratchpadActivity : ComponentActivity() {
     }
 }
 
+private data class PadStatusToast(
+    val message: String,
+    val isError: Boolean = false,
+    val undoNote: ScratchpadNote? = null
+)
+
 @Composable
 private fun QuickScratchpadScreen(
     app: VoiceFlowApp,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val config by app.settings.config.collectAsState()
     val notes by app.scratchpad.notes.collectAsState()
@@ -257,7 +284,16 @@ private fun QuickScratchpadScreen(
     var didAutoStart by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
     var convertingId by remember { mutableStateOf<String?>(null) }
-    var statusToast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var statusToast by remember { mutableStateOf<PadStatusToast?>(null) }
+    var starFilterPop by remember { mutableStateOf(false) }
+    val starFilterScale by animateFloatAsState(
+        targetValue = if (starFilterPop) 1.24f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.42f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "starFilterScale"
+    )
     var liveAmp by remember { mutableStateOf(0f) }
     var micReceiving by remember { mutableStateOf(false) }
     var micSilencedLive by remember { mutableStateOf(false) }
@@ -270,14 +306,22 @@ private fun QuickScratchpadScreen(
         if (!obsidianEnabled) 0 else notes.count { !ObsidianProjectLinkFormatter.hasProjectWikilink(it.text) }
     }
 
-    fun showStatus(msg: String, isError: Boolean = false) {
-        statusToast = msg to isError
+    fun showStatus(msg: String, isError: Boolean = false, undoNote: ScratchpadNote? = null) {
+        statusToast = PadStatusToast(message = msg, isError = isError, undoNote = undoNote)
     }
 
     LaunchedEffect(statusToast) {
-        if (statusToast != null) {
-            delay(3200L)
+        val current = statusToast ?: return@LaunchedEffect
+        delay(if (current.undoNote != null) 4600L else 3200L)
+        if (statusToast == current) {
             statusToast = null
+        }
+    }
+
+    LaunchedEffect(starFilterPop) {
+        if (starFilterPop) {
+            delay(110L)
+            starFilterPop = false
         }
     }
 
@@ -647,12 +691,23 @@ private fun QuickScratchpadScreen(
                     .padding(top = 12.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (showStarredOnly) "Starred" else "Notes",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = VoiceFlowTokens.OnSurface,
-                    fontWeight = FontWeight.SemiBold
-                )
+                AnimatedContent(
+                    targetState = showStarredOnly,
+                    transitionSpec = {
+                        val dir = if (targetState) 1 else -1
+                        (slideInVertically(tween(190)) { dir * it / 2 } + fadeIn(tween(170)))
+                            .togetherWith(slideOutVertically(tween(150)) { -dir * it / 2 } + fadeOut(tween(130)))
+                            .using(SizeTransform(clip = false))
+                    },
+                    label = "notesHeaderTitle"
+                ) { starredView ->
+                    Text(
+                        text = if (starredView) "Starred" else "Notes",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = VoiceFlowTokens.OnSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
@@ -661,11 +716,22 @@ private fun QuickScratchpadScreen(
                         .border(1.dp, VoiceFlowTokens.OutlineVariant.copy(alpha = 0.45f), CircleShape)
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text(
-                        text = "${if (showStarredOnly) starredCount else notes.size}",
-                        style = VoiceFlowTokens.MonoXs,
-                        color = VoiceFlowTokens.SilverMuted
-                    )
+                    AnimatedContent(
+                        targetState = if (showStarredOnly) starredCount else notes.size,
+                        transitionSpec = {
+                            val dir = if (targetState > initialState) -1 else 1
+                            (slideInVertically(tween(180)) { dir * it / 2 } + fadeIn(tween(160)))
+                                .togetherWith(slideOutVertically(tween(140)) { -dir * it / 2 } + fadeOut(tween(120)))
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "notesHeaderCount"
+                    ) { count ->
+                        Text(
+                            text = "$count",
+                            style = VoiceFlowTokens.MonoXs,
+                            color = VoiceFlowTokens.SilverMuted
+                        )
+                    }
                 }
                 if (unlinkedCount > 0) {
                     Spacer(Modifier.width(6.dp))
@@ -686,100 +752,123 @@ private fun QuickScratchpadScreen(
 
                 Spacer(Modifier.weight(1f))
 
-                IconButton(
-                    onClick = {
-                        showSearch = !showSearch
-                        if (!showSearch) searchQuery = ""
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search notes",
-                        tint = if (showSearch) VoiceFlowTokens.PrimaryLightBlue else VoiceFlowTokens.SilverMuted,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-
-                // Compact Cloud Drive Status Pill
-                val drivePillBg = when {
-                    showDrivePanel && hasLiveDrive -> Color(0xFF34A853).copy(alpha = 0.18f)
-                    showDrivePanel -> VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.22f)
-                    else -> Color.White.copy(alpha = 0.07f)
-                }
-                val drivePillBorder = when {
-                    hasLiveDrive -> VoiceFlowTokens.LiveWsMint.copy(alpha = if (showDrivePanel) 0.48f else 0.26f)
-                    else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.16f)
-                }
                 Row(
-                    modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .background(drivePillBg)
-                        .border(1.dp, drivePillBorder, CircleShape)
-                        .clickable { showDrivePanel = !showDrivePanel }
-                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (hasLiveDrive) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(VoiceFlowTokens.Success)
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (showSearch) VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.14f)
+                                else Color.Transparent
+                            )
+                            .clickable {
+                                showSearch = !showSearch
+                                if (!showSearch) searchQuery = ""
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search notes",
+                            tint = if (showSearch) VoiceFlowTokens.PrimaryLightBlue else VoiceFlowTokens.SilverMuted,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.Cloud,
-                        contentDescription = "Google Drive notes sync",
-                        tint = if (hasLiveDrive) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverAccent,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Drive",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = VoiceFlowTokens.OnSurface
-                    )
-                }
 
-                Spacer(Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (showStarredOnly) VoiceFlowTokens.Warning.copy(alpha = 0.18f) else Color.Transparent
+                    // Compact Cloud Drive Status Pill
+                    val drivePillBg = when {
+                        showDrivePanel && hasLiveDrive -> Color(0xFF34A853).copy(alpha = 0.18f)
+                        showDrivePanel -> VoiceFlowTokens.GeminiBlueDeep.copy(alpha = 0.22f)
+                        else -> Color.White.copy(alpha = 0.08f)
+                    }
+                    val drivePillBorder = when {
+                        hasLiveDrive -> VoiceFlowTokens.LiveWsMint.copy(alpha = if (showDrivePanel) 0.48f else 0.28f)
+                        else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.20f)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(CircleShape)
+                            .background(drivePillBg)
+                            .border(1.dp, drivePillBorder, CircleShape)
+                            .clickable { showDrivePanel = !showDrivePanel }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (hasLiveDrive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(VoiceFlowTokens.Success)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Cloud,
+                            contentDescription = "Google Drive notes sync",
+                            tint = if (hasLiveDrive) VoiceFlowTokens.LiveWsMint else VoiceFlowTokens.SilverAccent,
+                            modifier = Modifier.size(14.dp)
                         )
-                        .then(
-                            if (showStarredOnly) {
-                                Modifier.border(1.dp, VoiceFlowTokens.Warning.copy(alpha = 0.48f), CircleShape)
-                            } else {
-                                Modifier
-                            }
+                        Text(
+                            text = "Drive",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = VoiceFlowTokens.OnSurface
                         )
-                        .clickable { showStarredOnly = !showStarredOnly },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (showStarredOnly) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                        contentDescription = if (showStarredOnly) "Show all notes" else "Show starred notes",
-                        tint = if (showStarredOnly) VoiceFlowTokens.Warning else VoiceFlowTokens.SilverMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
+                    }
 
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close",
-                        tint = VoiceFlowTokens.SilverMuted,
-                        modifier = Modifier.size(19.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (showStarredOnly) VoiceFlowTokens.Warning.copy(alpha = 0.18f) else Color.Transparent
+                            )
+                            .then(
+                                if (showStarredOnly) {
+                                    Modifier.border(1.dp, VoiceFlowTokens.Warning.copy(alpha = 0.48f), CircleShape)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                starFilterPop = true
+                                showStarredOnly = !showStarredOnly
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (showStarredOnly) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = if (showStarredOnly) "Show all notes" else "Show starred notes",
+                            tint = if (showStarredOnly) VoiceFlowTokens.Warning else VoiceFlowTokens.SilverMuted,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    scaleX = starFilterScale
+                                    scaleY = starFilterScale
+                                }
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onClose),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = VoiceFlowTokens.SilverMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
@@ -1111,6 +1200,15 @@ private fun QuickScratchpadScreen(
                         val isEditing = editingNoteId == note.id
                         val isAssigningProject = assigningProjectNoteId == note.id
                         StitchNoteCard(
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(durationMillis = 180),
+                                placementSpec = spring(
+                                    dampingRatio = 0.82f,
+                                    stiffness = Spring.StiffnessMediumLow,
+                                    visibilityThreshold = IntOffset.VisibilityThreshold
+                                ),
+                                fadeOutSpec = tween(durationMillis = 140)
+                            ),
                             note = note,
                             obsidianEnabled = obsidianEnabled,
                             knownProjects = knownProjects,
@@ -1222,8 +1320,15 @@ private fun QuickScratchpadScreen(
                                 showStatus("Copied note")
                             },
                             onDelete = {
+                                val deletedSnapshot = note
+                                if (editingNoteId == note.id) {
+                                    editingNoteId = null
+                                }
+                                if (assigningProjectNoteId == note.id) {
+                                    assigningProjectNoteId = null
+                                }
                                 app.scratchpad.delete(note.id)
-                                showStatus("Note deleted")
+                                showStatus("Note deleted", undoNote = deletedSnapshot)
                             }
                         )
                     }
@@ -1231,7 +1336,7 @@ private fun QuickScratchpadScreen(
             }
         }
 
-        // Transient subtle status toast above the floating bottom dock
+        // Transient subtle status toast above the floating bottom dock (supports Undo Delete)
         AnimatedVisibility(
             visible = statusToast != null,
             enter = fadeIn() + slideInVertically { it / 2 },
@@ -1240,10 +1345,18 @@ private fun QuickScratchpadScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(bottom = if (activeMic || showTypeSheet) 216.dp else 88.dp)
+                .padding(
+                    bottom = when {
+                        editingNoteId != null -> 20.dp
+                        activeMic || showTypeSheet -> 216.dp
+                        else -> 88.dp
+                    }
+                )
         ) {
-            statusToast?.let { (msg, isErr) ->
-                Box(
+            statusToast?.let { toast ->
+                val isErr = toast.isError
+                val undoNote = toast.undoNote
+                Row(
                     modifier = Modifier
                         .clip(CircleShape)
                         .background(if (isErr) Color(0xE85C1D24) else Color(0xE8132E24))
@@ -1252,14 +1365,43 @@ private fun QuickScratchpadScreen(
                             if (isErr) VoiceFlowTokens.ErrorLight.copy(alpha = 0.45f) else VoiceFlowTokens.LiveWsMint.copy(alpha = 0.35f),
                             CircleShape
                         )
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .padding(
+                            start = 14.dp,
+                            end = if (undoNote != null) 6.dp else 14.dp,
+                            top = if (undoNote != null) 4.dp else 7.dp,
+                            bottom = if (undoNote != null) 4.dp else 7.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = msg,
+                        text = toast.message,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (isErr) VoiceFlowTokens.ErrorLight else VoiceFlowTokens.LiveWsMint
                     )
+                    if (undoNote != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(VoiceFlowTokens.LiveWsMint.copy(alpha = 0.22f))
+                                .border(1.dp, VoiceFlowTokens.LiveWsMint.copy(alpha = 0.55f), CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    app.scratchpad.restoreNote(undoNote)
+                                    showStatus("Note restored")
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Undo",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1745,6 +1887,7 @@ private fun DriveActionTile(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StitchNoteCard(
+    modifier: Modifier = Modifier,
     note: ScratchpadNote,
     obsidianEnabled: Boolean,
     knownProjects: List<String>,
@@ -1765,6 +1908,47 @@ private fun StitchNoteCard(
     onCopy: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val editFocusRequester = remember { FocusRequester() }
+    var editFieldValue by remember(note.id, isEditing) {
+        mutableStateOf(
+            TextFieldValue(
+                text = editingDraft,
+                selection = TextRange(editingDraft.length)
+            )
+        )
+    }
+    LaunchedEffect(editingDraft) {
+        if (editFieldValue.text != editingDraft) {
+            editFieldValue = TextFieldValue(
+                text = editingDraft,
+                selection = TextRange(editingDraft.length)
+            )
+        }
+    }
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            delay(60L)
+            runCatching { editFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+    var starPop by remember { mutableStateOf(false) }
+    LaunchedEffect(starPop) {
+        if (starPop) {
+            delay(110L)
+            starPop = false
+        }
+    }
+    val starScale by animateFloatAsState(
+        targetValue = if (starPop) 1.30f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.38f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "noteStarScale"
+    )
     var showCardMenu by remember { mutableStateOf(false) }
     val timeLabel = remember(note.createdEpochMs) {
         formatNoteRelativeTime(note.createdEpochMs)
@@ -1773,19 +1957,24 @@ private fun StitchNoteCard(
         ObsidianProjectLinkFormatter.splitProjectAndBody(note.text)
     }
     val isMissingProject = obsidianEnabled && projectName == null
+    val wordCount = remember(editingDraft) {
+        val trimmed = editingDraft.trim()
+        if (trimmed.isEmpty()) 0 else trimmed.split(Regex("\\s+")).size
+    }
+    val charCount = editingDraft.length
     val cardBg = if (isEditing) {
-        Brush.verticalGradient(listOf(Color(0x22FFFFFF), Color(0x14E2E8F0)))
+        Brush.verticalGradient(listOf(Color(0xE00C111C), Color(0xEB070A12)))
     } else {
-        VoiceFlowTokens.SmokedGlassFillBrush
+        Brush.verticalGradient(listOf(Color(0xC90E1320), Color(0xD9080B14)))
     }
     val cardBorder = when {
-        isEditing -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.34f)
-        isMissingProject -> Color(0xFFEF4444).copy(alpha = 0.42f)
-        note.starred -> VoiceFlowTokens.Warning.copy(alpha = 0.32f)
-        else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.14f)
+        isEditing -> VoiceFlowTokens.PrimaryLightBlue.copy(alpha = 0.44f)
+        isMissingProject -> Color(0xFFEF4444).copy(alpha = 0.50f)
+        note.starred -> VoiceFlowTokens.Warning.copy(alpha = 0.40f)
+        else -> VoiceFlowTokens.SilverAccent.copy(alpha = 0.18f)
     }
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = modifier.fillMaxWidth()) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1856,14 +2045,23 @@ private fun StitchNoteCard(
                     }
                 }
                 IconButton(
-                    onClick = onToggleStar,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        starPop = true
+                        onToggleStar()
+                    },
                     modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         imageVector = if (note.starred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         contentDescription = if (note.starred) "Unstar note" else "Star note",
                         tint = if (note.starred) VoiceFlowTokens.Warning else VoiceFlowTokens.SilverSubtle,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                scaleX = starScale
+                                scaleY = starScale
+                            }
                     )
                 }
             }
@@ -1935,42 +2133,85 @@ private fun StitchNoteCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 6.dp),
+                    .padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = "Editing inline",
-                    style = VoiceFlowTokens.MonoXs,
-                    color = VoiceFlowTokens.SilverMuted
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(
-                        onClick = onCancelEdit,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, VoiceFlowTokens.OutlineVariant),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) {
-                        Text("Cancel", fontSize = 11.sp, color = VoiceFlowTokens.SilverMuted)
-                    }
-                    Button(
-                        onClick = onSaveEdit,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = VoiceFlowTokens.SurfaceCardHighest,
-                            contentColor = VoiceFlowTokens.OnSurface
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Editing inline",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                        modifier = Modifier.height(26.dp)
-                    ) {
-                        Text("Done", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                        color = VoiceFlowTokens.OnSurface
+                    )
+                    Text(
+                        text = "$wordCount ${if (wordCount == 1) "word" else "words"} · $charCount/${ScratchpadReducer.MAX_NOTE_CHARS}",
+                        style = VoiceFlowTokens.MonoXs.copy(fontSize = 10.5.sp),
+                        color = if (charCount >= ScratchpadReducer.MAX_NOTE_CHARS) {
+                            VoiceFlowTokens.ErrorLight
+                        } else {
+                            Color(0xFFB6C2D4)
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        starPop = true
+                        onToggleStar()
+                    },
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Icon(
+                        imageVector = if (note.starred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (note.starred) "Unstar note" else "Star note",
+                        tint = if (note.starred) VoiceFlowTokens.Warning else VoiceFlowTokens.SilverMuted,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                scaleX = starScale
+                                scaleY = starScale
+                            }
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCancelEdit,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.32f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color.White.copy(alpha = 0.06f),
+                        contentColor = Color(0xFFE2E8F0)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFFE2E8F0))
+                }
+                Button(
+                    onClick = onSaveEdit,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VoiceFlowTokens.GeminiBlueDeep,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text("Done", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             OutlinedTextField(
-                value = editingDraft,
-                onValueChange = onEditChange,
+                value = editFieldValue,
+                onValueChange = { next ->
+                    editFieldValue = next
+                    if (next.text != editingDraft) {
+                        onEditChange(next.text)
+                    }
+                },
                 textStyle = MaterialTheme.typography.bodyMedium,
                 minLines = 2,
                 maxLines = 8,
@@ -1979,6 +2220,7 @@ private fun StitchNoteCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(end = 6.dp)
+                    .focusRequester(editFocusRequester)
             )
         } else {
             Text(
@@ -1999,14 +2241,14 @@ private fun StitchNoteCard(
             Icon(
                 imageVector = Icons.Rounded.Lock,
                 contentDescription = null,
-                tint = VoiceFlowTokens.SilverSubtle.copy(alpha = 0.8f),
+                tint = Color(0xFF94A3B8),
                 modifier = Modifier.size(12.dp)
             )
             Spacer(Modifier.width(5.dp))
             Text(
                 text = timeLabel,
                 style = VoiceFlowTokens.MonoXs.copy(fontSize = 11.sp),
-                color = VoiceFlowTokens.SilverSubtle,
+                color = Color(0xFFAEB9CA),
                 modifier = Modifier.weight(1f)
             )
             IconButton(
@@ -2068,6 +2310,8 @@ private fun StitchNoteCard(
             },
             onClick = {
                 showCardMenu = false
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                starPop = true
                 onToggleStar()
             }
         )
@@ -2160,43 +2404,108 @@ private class FluidAuroraPillView(context: Context) : View(context) {
     private val blobMatrix = Matrix()
     private var cachedBevelH: Float = -1f
 
-    private val fallbackBlue = RadialGradient(
+    // Curated jewel obsidian-prismatic spectrum (API 26-32 fallback matching AGSL shader)
+    private val fallbackCobalt = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(235, 37, 116, 241), AndroidColor.argb(110, 37, 116, 241), AndroidColor.argb(0, 37, 116, 241)),
-        floatArrayOf(0f, 0.55f, 1f),
+        intArrayOf(
+            AndroidColor.argb(236, 37, 99, 235),
+            AndroidColor.argb(122, 37, 99, 235),
+            AndroidColor.argb(0, 37, 99, 235)
+        ),
+        floatArrayOf(0f, 0.54f, 1f),
         Shader.TileMode.CLAMP
     )
-    private val fallbackGreen = RadialGradient(
+    private val fallbackCyanTeal = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(220, 22, 167, 93), AndroidColor.argb(105, 22, 167, 93), AndroidColor.argb(0, 22, 167, 93)),
-        floatArrayOf(0f, 0.55f, 1f),
+        intArrayOf(
+            AndroidColor.argb(226, 6, 182, 212),
+            AndroidColor.argb(114, 6, 182, 212),
+            AndroidColor.argb(0, 6, 182, 212)
+        ),
+        floatArrayOf(0f, 0.54f, 1f),
         Shader.TileMode.CLAMP
     )
-    private val fallbackGold = RadialGradient(
+    private val fallbackEmerald = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(215, 244, 185, 17), AndroidColor.argb(95, 244, 185, 17), AndroidColor.argb(0, 244, 185, 17)),
-        floatArrayOf(0f, 0.55f, 1f),
+        intArrayOf(
+            AndroidColor.argb(222, 16, 185, 129),
+            AndroidColor.argb(110, 16, 185, 129),
+            AndroidColor.argb(0, 16, 185, 129)
+        ),
+        floatArrayOf(0f, 0.54f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val fallbackAmber = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(
+            AndroidColor.argb(34, 245, 200, 118),
+            AndroidColor.argb(12, 244, 114, 182),
+            AndroidColor.argb(0, 124, 58, 237)
+        ),
+        floatArrayOf(0f, 0.48f, 1f),
+        Shader.TileMode.CLAMP
+    )
+    private val fallbackCoralRose = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(
+            AndroidColor.argb(188, 232, 68, 122),
+            AndroidColor.argb(88, 168, 62, 214),
+            AndroidColor.argb(0, 124, 58, 237)
+        ),
+        floatArrayOf(0f, 0.52f, 1f),
         Shader.TileMode.CLAMP
     )
     private val fallbackViolet = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(AndroidColor.argb(225, 234, 65, 56), AndroidColor.argb(110, 125, 73, 235), AndroidColor.argb(0, 125, 73, 235)),
-        floatArrayOf(0f, 0.55f, 1f),
+        intArrayOf(
+            AndroidColor.argb(232, 124, 58, 237),
+            AndroidColor.argb(118, 124, 58, 237),
+            AndroidColor.argb(0, 124, 58, 237)
+        ),
+        floatArrayOf(0f, 0.54f, 1f),
         Shader.TileMode.CLAMP
     )
+    // Lush 128x128 seamless multi-scale analog film grain (bipolar fine + coarse mottling)
     private val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        val sz = 64
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+        val sz = 128
+        val coarseSz = 32
         var seed = 0x517CC1B7L
-        val px = IntArray(sz * sz)
-        for (i in px.indices) {
+        fun nextSigned(): Float {
             seed = seed * 6364136223846793005L + 1442695040888963407L
-            val lum = ((seed ushr 32) and 0xFFL).toInt()
-            px[i] = AndroidColor.argb(255, lum, lum, lum)
+            val u = ((seed ushr 32) and 0xFFFFL).toFloat() / 65535f
+            return u * 2f - 1f
         }
+        val coarse = FloatArray(coarseSz * coarseSz) { nextSigned() }
+        val px = IntArray(sz * sz)
+        val scale = coarseSz.toFloat() / sz.toFloat()
+        for (y in 0 until sz) {
+            val fy = y * scale
+            val y0 = fy.toInt() % coarseSz
+            val y1 = (y0 + 1) % coarseSz
+            val wy = fy - fy.toInt()
+            val row0 = y0 * coarseSz
+            val row1 = y1 * coarseSz
+            for (x in 0 until sz) {
+                val fx = x * scale
+                val x0 = fx.toInt() % coarseSz
+                val x1 = (x0 + 1) % coarseSz
+                val wx = fx - fx.toInt()
+                val top = coarse[row0 + x0] + (coarse[row0 + x1] - coarse[row0 + x0]) * wx
+                val bot = coarse[row1 + x0] + (coarse[row1 + x1] - coarse[row1 + x0]) * wx
+                val coarseSample = top + (bot - top) * wy
+                val fineSample = nextSigned()
+                val g = (fineSample * 0.65f + coarseSample * 0.35f).coerceIn(-1f, 1f)
+                px[y * sz + x] = if (g >= 0f) {
+                    AndroidColor.argb((g * 38f).toInt(), 255, 255, 255)
+                } else {
+                    AndroidColor.argb((-g * 34f).toInt(), 8, 10, 18)
+                }
+            }
+        }
+        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
         bmp.setPixels(px, 0, sz, 0, 0, sz, sz)
         shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        alpha = 24
+        isFilterBitmap = false
     }
 
     private val frameCallback = object : Choreographer.FrameCallback {
@@ -2266,13 +2575,16 @@ private class FluidAuroraPillView(context: Context) : View(context) {
             paint.shader = agslShader
             canvas.drawRect(0f, 0f, w, h, paint)
         } else {
-            canvas.drawColor(AndroidColor.rgb(9, 12, 24))
+            canvas.drawColor(AndroidColor.rgb(6, 9, 18))
             val t = phaseSec
-            val r = max(w, h) * 0.72f
-            drawBlob(canvas, fallbackBlue, w * 0.5f + sin(t * 0.54).toFloat() * w * 0.35f, h * 0.5f + cos(t * 0.71).toFloat() * h * 0.30f, r)
-            drawBlob(canvas, fallbackGreen, w * 0.5f + cos(t * 0.46 + 1.9).toFloat() * w * 0.36f, h * 0.5f + sin(t * 0.63 + 1.1).toFloat() * h * 0.30f, r * 0.94f)
-            drawBlob(canvas, fallbackGold, w * 0.5f + sin(t * 0.39 + 3.8).toFloat() * w * 0.32f, h * 0.5f + cos(t * 0.52 + 2.4).toFloat() * h * 0.28f, r * 0.85f)
-            drawBlob(canvas, fallbackViolet, w * 0.5f + cos(t * 0.42 + 4.5).toFloat() * w * 0.34f, h * 0.5f + sin(t * 0.59 + 3.1).toFloat() * h * 0.28f, r * 0.88f)
+            val r = max(w, h) * 0.64f
+            // Cool obsidian-prismatic blobs with soft champagne-rose glint (<= 0.14 alpha, zero muddy khaki)
+            drawBlob(canvas, fallbackCobalt, w * 0.5f + sin(t * 0.54).toFloat() * w * 0.36f, h * 0.5f + cos(t * 0.71).toFloat() * h * 0.30f, r)
+            drawBlob(canvas, fallbackViolet, w * 0.5f + cos(t * 0.44 + 1.05).toFloat() * w * 0.35f, h * 0.5f + sin(t * 0.60 + 0.85).toFloat() * h * 0.28f, r * 0.90f)
+            drawBlob(canvas, fallbackCyanTeal, w * 0.5f + cos(t * 0.48 + 2.20).toFloat() * w * 0.34f, h * 0.5f + sin(t * 0.64 + 1.85).toFloat() * h * 0.29f, r * 0.86f)
+            drawBlob(canvas, fallbackEmerald, w * 0.5f + sin(t * 0.41 + 3.15).toFloat() * w * 0.33f, h * 0.5f + cos(t * 0.56 + 2.60).toFloat() * h * 0.28f, r * 0.76f)
+            drawBlob(canvas, fallbackCoralRose, w * 0.5f + cos(t * 0.42 + 5.25).toFloat() * w * 0.32f, h * 0.5f + sin(t * 0.58 + 4.45).toFloat() * h * 0.27f, r * 0.72f)
+            drawBlob(canvas, fallbackAmber, w * 0.5f + sin(t * 0.37 + 4.35).toFloat() * w * 0.31f, h * 0.5f + cos(t * 0.51 + 3.70).toFloat() * h * 0.26f, r * 0.62f)
             canvas.drawRect(0f, 0f, w, h, grainPaint)
         }
 

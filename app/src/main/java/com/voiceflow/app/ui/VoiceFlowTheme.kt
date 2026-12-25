@@ -21,12 +21,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -92,43 +103,43 @@ object VoiceFlowTokens {
 
     val SmokedGlassFillBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.09f),
-            Color.White.copy(alpha = 0.048f),
-            SilverAccent.copy(alpha = 0.062f)
+            Color(0xAD151B28),
+            Color(0x940B0F18),
+            Color(0xA3121824)
         )
     )
 
     val SmokedGlassRimBrush = Brush.verticalGradient(
         colors = listOf(
-            SilverAccent.copy(alpha = 0.30f),
-            SilverAccent.copy(alpha = 0.12f),
+            Color(0xFFF1F5FA).copy(alpha = 0.36f),
+            SilverAccent.copy(alpha = 0.14f),
             Color.White.copy(alpha = 0.05f)
         )
     )
 
-    val SmokedGlassSubFill = Color.White.copy(alpha = 0.055f)
+    val SmokedGlassSubFill = Color(0x80151C2B)
     val SmokedGlassSubRimBrush = Brush.verticalGradient(
         colors = listOf(
-            SilverAccent.copy(alpha = 0.22f),
-            SilverAccent.copy(alpha = 0.10f),
+            Color(0xFFEBF1FA).copy(alpha = 0.25f),
+            SilverAccent.copy(alpha = 0.11f),
             Color.White.copy(alpha = 0.04f)
         )
     )
 
-    val SmokedInputFill = Color(0x94090B10) // rgba(9, 11, 16, 0.58)
-    val SmokedInputBorder = SilverAccent.copy(alpha = 0.14f)
+    val SmokedInputFill = Color(0xA3080B12)
+    val SmokedInputBorder = SilverAccent.copy(alpha = 0.16f)
 
     val LiquidDockFillBrush = Brush.verticalGradient(
         colors = listOf(
-            Color(0xC7121620), // rgba(18, 22, 32, 0.78)
-            Color(0xE00A0C12)  // rgba(10, 12, 18, 0.88)
+            Color(0xEB0E131E),
+            Color(0xF5070A11)
         )
     )
     val LiquidDockRimBrush = Brush.verticalGradient(
         colors = listOf(
-            SilverAccent.copy(alpha = 0.36f),
-            SilverAccent.copy(alpha = 0.16f),
-            Color.White.copy(alpha = 0.06f)
+            Color(0xFFF1F5FA).copy(alpha = 0.44f),
+            SilverAccent.copy(alpha = 0.18f),
+            Color.White.copy(alpha = 0.07f)
         )
     )
 
@@ -255,43 +266,43 @@ fun paletteFor(mode: AppThemeMode): VoiceFlowPalette = when (mode) {
     AppThemeMode.PITCH_BLACK -> VoiceFlowPalette(
         mode = AppThemeMode.PITCH_BLACK,
         canvasBase = Color(0xFF000000),
-        surfaceLowest = Color(0xFF070709),
-        surfaceLow = Color(0xFF0E0E12),
-        surfaceCardHighest = Color(0xFF181820),
+        surfaceLowest = Color(0xFF060609),
+        surfaceLow = Color(0xFF0D0E13),
+        surfaceCardHighest = Color(0xFF171921),
         glassFillBrush = Brush.linearGradient(
-            colors = listOf(Color(0xFF0D0D11), Color(0xFF08080B), Color(0xFF0C0C10))
+            colors = listOf(Color(0xDB0E0F15), Color(0xD407080B), Color(0xDB0C0D12))
         ),
         glassRimBrush = Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.14f),
+                Color.White.copy(alpha = 0.20f),
+                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.025f)
+            )
+        ),
+        glassSubFill = Color(0xB80E1016),
+        glassSubRimBrush = Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.15f),
                 Color.White.copy(alpha = 0.06f),
                 Color.White.copy(alpha = 0.02f)
             )
         ),
-        glassSubFill = Color.White.copy(alpha = 0.04f),
-        glassSubRimBrush = Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.11f),
-                Color.White.copy(alpha = 0.05f),
-                Color.White.copy(alpha = 0.02f)
-            )
-        ),
-        inputFill = Color(0xCC050507),
-        inputBorder = Color.White.copy(alpha = 0.12f),
+        inputFill = Color(0xD9050508),
+        inputBorder = Color.White.copy(alpha = 0.14f),
         dockFillBrush = Brush.verticalGradient(
-            colors = listOf(Color(0xE60A0A0D), Color(0xF5040406))
+            colors = listOf(Color(0xF208090D), Color(0xFA030305))
         ),
         dockRimBrush = Brush.verticalGradient(
             colors = listOf(
-                Color.White.copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.24f),
+                Color.White.copy(alpha = 0.10f),
                 Color.White.copy(alpha = 0.03f)
             )
         ),
         ambientAlphaScale = 0.0f,
         ambientColors = listOf(Color.Transparent, Color.Transparent, Color.Transparent, Color.Transparent),
-        sheenAlpha = 0.04f,
-        dialogBackground = Color(0xFA09090D)
+        sheenAlpha = 0.075f,
+        dialogBackground = Color(0xFA090A0E)
     )
 
     AppThemeMode.GRAPHITE -> VoiceFlowPalette(
@@ -315,48 +326,48 @@ fun paletteFor(mode: AppThemeMode): VoiceFlowPalette = when (mode) {
             Color(0xFFCBD5E1),
             Color(0xFFE2E8F0)
         ),
-        sheenAlpha = 0.11f,
-        dialogBackground = Color(0xF7111520)
+        sheenAlpha = 0.135f,
+        dialogBackground = Color(0xF7101520)
     )
 
     AppThemeMode.TITANIUM_GLASS -> VoiceFlowPalette(
         mode = AppThemeMode.TITANIUM_GLASS,
-        canvasBase = Color(0xFF141922),
-        surfaceLowest = Color(0xFF10141C),
-        surfaceLow = Color(0xFF1B222F),
-        surfaceCardHighest = Color(0xFF2A3345),
+        canvasBase = Color(0xFF0E141E),
+        surfaceLowest = Color(0xFF0A0F17),
+        surfaceLow = Color(0xFF161E2D),
+        surfaceCardHighest = Color(0xFF253044),
         glassFillBrush = Brush.linearGradient(
             colors = listOf(
-                Color(0xFFDBE6F5).copy(alpha = 0.14f),
-                Color(0xFFB6C6DD).copy(alpha = 0.06f),
-                Color(0xFFD5E1F2).copy(alpha = 0.10f)
+                Color(0xBA1A2334),
+                Color(0xA8111825),
+                Color(0xB5161F2F)
             )
         ),
         glassRimBrush = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFFEFF4FB).copy(alpha = 0.46f),
-                Color(0xFFBAC8DC).copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.08f)
+                Color(0xFFF3F7FD).copy(alpha = 0.54f),
+                Color(0xFFBCCAE0).copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.09f)
             )
         ),
-        glassSubFill = Color(0xFFDBE6F5).copy(alpha = 0.075f),
+        glassSubFill = Color(0x991C2638),
         glassSubRimBrush = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFFEFF4FB).copy(alpha = 0.30f),
-                Color(0xFFBAC8DC).copy(alpha = 0.13f),
-                Color.White.copy(alpha = 0.05f)
+                Color(0xFFF3F7FD).copy(alpha = 0.36f),
+                Color(0xFFBCCAE0).copy(alpha = 0.16f),
+                Color.White.copy(alpha = 0.07f)
             )
         ),
-        inputFill = Color(0xA6121721),
-        inputBorder = Color(0xFFD8E3F2).copy(alpha = 0.22f),
+        inputFill = Color(0xCC0D131E),
+        inputBorder = Color(0xFFDCE7F7).copy(alpha = 0.26f),
         dockFillBrush = Brush.verticalGradient(
-            colors = listOf(Color(0xCC232C3C), Color(0xE6171E2A))
+            colors = listOf(Color(0xE81C2535), Color(0xF5111825))
         ),
         dockRimBrush = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFFEFF4FB).copy(alpha = 0.46f),
-                Color(0xFFBAC8DC).copy(alpha = 0.20f),
-                Color.White.copy(alpha = 0.08f)
+                Color(0xFFF3F7FD).copy(alpha = 0.52f),
+                Color(0xFFBCCAE0).copy(alpha = 0.24f),
+                Color.White.copy(alpha = 0.09f)
             )
         ),
         ambientAlphaScale = 1.45f,
@@ -366,8 +377,8 @@ fun paletteFor(mode: AppThemeMode): VoiceFlowPalette = when (mode) {
             Color(0xFFCBD7E8),
             Color(0xFFE2E8F0)
         ),
-        sheenAlpha = 0.18f,
-        dialogBackground = Color(0xF51A212E)
+        sheenAlpha = 0.20f,
+        dialogBackground = Color(0xF7151C2A)
     )
 }
 
@@ -379,6 +390,7 @@ fun VoiceFlowTheme(
     content: @Composable () -> Unit
 ) {
     val palette = paletteFor(themeMode)
+    val isTitanium = (themeMode == AppThemeMode.TITANIUM_GLASS)
     val dynamicScheme = darkColorScheme(
         primary = VoiceFlowTokens.PrimaryLightBlue,
         onPrimary = Color(0xFF002E68),
@@ -387,12 +399,12 @@ fun VoiceFlowTheme(
         secondary = Color(0xFFAFC7FB),
         onSecondary = Color(0xFF15305B),
         background = palette.canvasBase,
-        onBackground = VoiceFlowTokens.OnSurface,
+        onBackground = if (isTitanium) Color(0xFFF2F6FC) else VoiceFlowTokens.OnSurface,
         surface = palette.canvasBase,
-        onSurface = VoiceFlowTokens.OnSurface,
+        onSurface = if (isTitanium) Color(0xFFF2F6FC) else VoiceFlowTokens.OnSurface,
         surfaceVariant = palette.surfaceLow,
-        onSurfaceVariant = VoiceFlowTokens.SilverMuted,
-        outline = Color(0xFF8B909F),
+        onSurfaceVariant = if (isTitanium) Color(0xFFE4ECF8) else VoiceFlowTokens.SilverMuted,
+        outline = if (isTitanium) Color(0xFFA8B9D0) else Color(0xFF8B909F),
         outlineVariant = VoiceFlowTokens.OutlineVariant,
         error = VoiceFlowTokens.ErrorLight
     )
@@ -420,9 +432,9 @@ fun LiquidAmbientBackdrop(
 ) {
     val palette = LocalVoiceFlowPalette.current
     val veilColor = when (palette.mode) {
-        AppThemeMode.PITCH_BLACK -> Color(0x52000000)
-        AppThemeMode.GRAPHITE -> Color(0x2E07090F)
-        AppThemeMode.TITANIUM_GLASS -> Color(0x200C1018)
+        AppThemeMode.PITCH_BLACK -> Color(0x6E000000)
+        AppThemeMode.GRAPHITE -> Color(0x4705080F)
+        AppThemeMode.TITANIUM_GLASS -> Color(0x360A0F1A)
     }
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
@@ -457,7 +469,43 @@ fun LiquidAmbientBackdrop(
 }
 
 /**
- * Primary Liquid Glass container with GPU-cached top-edge specular sheen (0 allocs/scroll frame).
+ * Reusable tactile spring-press modifier with GPU-only scale rebound and subtle haptic feedback.
+ */
+fun Modifier.pressScaleClickable(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.965f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.62f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "pressScale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+        )
+}
+
+/**
+ * Primary Liquid Glass container with GPU-cached top-edge specular sheen and hairline rim
+ * (0 allocs/scroll frame).
  */
 @Composable
 fun SmokedGlassSurface(
@@ -480,14 +528,39 @@ fun SmokedGlassSurface(
                 val cr = CornerRadius(radiusPx, radiusPx)
                 val sheenBrush = Brush.verticalGradient(
                     0f to VoiceFlowTokens.SilverAccent.copy(alpha = palette.sheenAlpha),
-                    0.12f to Color.Transparent
+                    0.14f to Color.Transparent
+                )
+                val bottomDepthBrush = Brush.verticalGradient(
+                    0.82f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.22f)
+                )
+                val hairlineInsetX = (radiusPx * 0.72f).coerceAtMost(size.width * 0.25f)
+                val hairlineY = 1.dp.toPx() * 0.75f
+                val hairlineStrokePx = 0.9.dp.toPx()
+                val hairlineBrush = Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    0.22f to Color.White.copy(alpha = (palette.sheenAlpha * 2.1f).coerceAtMost(0.46f)),
+                    0.50f to Color.White.copy(alpha = (palette.sheenAlpha * 2.8f).coerceAtMost(0.62f)),
+                    0.78f to Color.White.copy(alpha = (palette.sheenAlpha * 2.1f).coerceAtMost(0.46f)),
+                    1f to Color.Transparent
                 )
                 onDrawWithContent {
-                    drawContent()
                     drawRoundRect(
                         brush = sheenBrush,
                         size = Size(size.width, size.height),
                         cornerRadius = cr
+                    )
+                    drawRoundRect(
+                        brush = bottomDepthBrush,
+                        size = Size(size.width, size.height),
+                        cornerRadius = cr
+                    )
+                    drawContent()
+                    drawLine(
+                        brush = hairlineBrush,
+                        start = Offset(hairlineInsetX, hairlineY),
+                        end = Offset(size.width - hairlineInsetX, hairlineY),
+                        strokeWidth = hairlineStrokePx
                     )
                 }
             }
@@ -521,6 +594,36 @@ fun SmokedGlassSubBox(
             .clip(shape)
             .background(palette.glassSubFill)
             .border(1.dp, palette.glassSubRimBrush, shape)
+            .drawWithCache {
+                val radiusPx = cornerRadius.toPx()
+                val cr = CornerRadius(radiusPx, radiusPx)
+                val sheenBrush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = (palette.sheenAlpha * 0.58f).coerceAtMost(0.12f)),
+                    0.28f to Color.Transparent
+                )
+                val hairlineInsetX = (radiusPx * 0.72f).coerceAtMost(size.width * 0.28f)
+                val hairlineY = 0.8.dp.toPx()
+                val hairlineStrokePx = 0.75.dp.toPx()
+                val hairlineBrush = Brush.horizontalGradient(
+                    0f to Color.Transparent,
+                    0.50f to Color.White.copy(alpha = (palette.sheenAlpha * 1.65f).coerceAtMost(0.32f)),
+                    1f to Color.Transparent
+                )
+                onDrawWithContent {
+                    drawRoundRect(
+                        brush = sheenBrush,
+                        size = Size(size.width, size.height),
+                        cornerRadius = cr
+                    )
+                    drawContent()
+                    drawLine(
+                        brush = hairlineBrush,
+                        start = Offset(hairlineInsetX, hairlineY),
+                        end = Offset(size.width - hairlineInsetX, hairlineY),
+                        strokeWidth = hairlineStrokePx
+                    )
+                }
+            }
     ) {
         content()
     }
@@ -528,25 +631,29 @@ fun SmokedGlassSubBox(
 
 @Composable
 fun smokedInputColors() = LocalVoiceFlowPalette.current.let { palette ->
+    val isTitanium = (palette.mode == AppThemeMode.TITANIUM_GLASS)
     OutlinedTextFieldDefaults.colors(
         focusedBorderColor = VoiceFlowTokens.PrimaryLightBlue,
         unfocusedBorderColor = palette.inputBorder,
         focusedContainerColor = palette.inputFill,
         unfocusedContainerColor = palette.inputFill,
         focusedLabelColor = VoiceFlowTokens.PrimaryLightBlue,
-        unfocusedLabelColor = VoiceFlowTokens.SilverMuted,
+        unfocusedLabelColor = if (isTitanium) Color(0xFFE4ECF8) else VoiceFlowTokens.SilverMuted,
         cursorColor = VoiceFlowTokens.PrimaryLightBlue,
-        focusedTextColor = VoiceFlowTokens.OnSurface,
-        unfocusedTextColor = VoiceFlowTokens.OnSurface,
-        focusedPlaceholderColor = VoiceFlowTokens.SilverSubtle,
-        unfocusedPlaceholderColor = VoiceFlowTokens.SilverSubtle
+        focusedTextColor = if (isTitanium) Color(0xFFF2F6FC) else VoiceFlowTokens.OnSurface,
+        unfocusedTextColor = if (isTitanium) Color(0xFFF2F6FC) else VoiceFlowTokens.OnSurface,
+        focusedPlaceholderColor = if (isTitanium) Color(0xFFBCCBDF) else VoiceFlowTokens.SilverSubtle,
+        unfocusedPlaceholderColor = if (isTitanium) Color(0xFFBCCBDF) else VoiceFlowTokens.SilverSubtle
     )
 }
 
 @Composable
-fun smokedChipColors() = FilterChipDefaults.filterChipColors(
-    containerColor = LocalVoiceFlowPalette.current.glassSubFill,
-    labelColor = VoiceFlowTokens.SilverMuted,
-    selectedContainerColor = VoiceFlowTokens.GeminiBlueDeep,
-    selectedLabelColor = Color.White
-)
+fun smokedChipColors() = LocalVoiceFlowPalette.current.let { palette ->
+    val isTitanium = (palette.mode == AppThemeMode.TITANIUM_GLASS)
+    FilterChipDefaults.filterChipColors(
+        containerColor = palette.glassSubFill,
+        labelColor = if (isTitanium) Color(0xFFE4ECF8) else VoiceFlowTokens.SilverMuted,
+        selectedContainerColor = VoiceFlowTokens.GeminiBlueDeep,
+        selectedLabelColor = Color.White
+    )
+}

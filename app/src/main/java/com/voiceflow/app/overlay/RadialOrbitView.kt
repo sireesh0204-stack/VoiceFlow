@@ -122,7 +122,11 @@ class RadialOrbitView(context: Context) : View(context) {
     private var breathElapsedSec: Float = 0f
     private var satAnimSec: Float = 0f
     private var frameLoopActive: Boolean = false
+    private var windowVisible: Boolean = true
     private var highRateRequested: Boolean = false
+    private var cachedTooltipStyle: RefinementStyle? = null
+    private var cachedTooltipSuffix: String = ""
+    private var cachedTooltipText: String = ""
 
     // Pre-allocated shadow pass tables (ZERO per-frame heap allocations at 120Hz!)
     private val shadowSpreadsNormal = floatArrayOf(dp(8.2f), dp(5.0f), dp(2.7f), dp(1.1f))
@@ -187,45 +191,52 @@ class RadialOrbitView(context: Context) : View(context) {
         null
     }
 
-    // API 26-32 zero-allocation curved Google-color liquid-blob fallback shaders + cached film grain
-    private val fallbackBlueBlob = RadialGradient(
+    // API 26-32 zero-allocation cool-obsidian 5-stop jewel blobs + subtle champagne glint + dual-scale film grain
+    private val fallbackJewelBlobs = arrayOf(
+        makeFallbackBlob(37, 99, 235),   // #2563EB Sapphire Cobalt
+        makeFallbackBlob(6, 182, 212),   // #06B6D4 Cyan-Teal
+        makeFallbackBlob(16, 185, 129),  // #10B981 Emerald
+        makeFallbackBlob(124, 58, 237),  // #7C3AED Royal Violet
+        makeFallbackBlob(244, 63, 94)    // #F43F5E Coral Rose
+    )
+    private val fallbackChampagneGlint = RadialGradient(
         0f, 0f, 1f,
-        intArrayOf(Color.argb(235, 37, 116, 241), Color.argb(120, 37, 116, 241), Color.argb(0, 37, 116, 241)),
-        floatArrayOf(0f, 0.52f, 1f),
+        intArrayOf(
+            Color.argb(145, 250, 198, 118),
+            Color.argb(52, 244, 114, 152),
+            Color.argb(0, 244, 114, 152)
+        ),
+        floatArrayOf(0f, 0.48f, 1f),
         Shader.TileMode.CLAMP
     )
-    private val fallbackGreenBlob = RadialGradient(
-        0f, 0f, 1f,
-        intArrayOf(Color.argb(230, 22, 167, 93), Color.argb(115, 22, 167, 93), Color.argb(0, 22, 167, 93)),
-        floatArrayOf(0f, 0.52f, 1f),
-        Shader.TileMode.CLAMP
-    )
-    private val fallbackYellowBlob = RadialGradient(
-        0f, 0f, 1f,
-        intArrayOf(Color.argb(225, 244, 185, 17), Color.argb(110, 244, 185, 17), Color.argb(0, 244, 185, 17)),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
-    )
-    private val fallbackRedBlob = RadialGradient(
-        0f, 0f, 1f,
-        intArrayOf(Color.argb(225, 234, 65, 56), Color.argb(110, 125, 73, 235), Color.argb(0, 125, 73, 235)),
-        floatArrayOf(0f, 0.55f, 1f),
-        Shader.TileMode.CLAMP
-    )
+    private val fallbackFreqX = floatArrayOf(0.84f, 0.72f, 0.63f, 0.76f, 0.68f)
+    private val fallbackFreqY = floatArrayOf(1.12f, 1.02f, 0.89f, 0.96f, 1.08f)
+    private val fallbackPhaseX = floatArrayOf(0.0f, 1.7f, 3.2f, 4.5f, 5.4f)
+    private val fallbackPhaseY = floatArrayOf(0.7f, 1.5f, 2.8f, 4.1f, 5.2f)
     private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val grainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        val size = 64
+        val size = 128
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val fine = IntArray(size * size)
         var seed = 0x517CC1B7L
-        val pixels = IntArray(size * size)
-        for (i in pixels.indices) {
+        for (i in fine.indices) {
             seed = seed * 6364136223846793005L + 1442695040888963407L
-            val lum = ((seed ushr 32) and 0xFFL).toInt()
-            pixels[i] = Color.argb(255, lum, lum, lum)
+            fine[i] = ((seed ushr 32) and 0xFFL).toInt()
+        }
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            val rowOff = y * size
+            val coarseRow = (y / 2) * 2 * size
+            for (x in 0 until size) {
+                val f = fine[rowOff + x]
+                val c = fine[coarseRow + (x / 2) * 2]
+                val lum = (f * 60 + c * 40) / 100
+                pixels[rowOff + x] = Color.argb(255, lum, lum, lum)
+            }
         }
         bmp.setPixels(pixels, 0, size, 0, 0, size, size)
         shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
-        alpha = 26
+        alpha = 34
     }
 
     private val googleSatShaders: Array<LinearGradient>
@@ -347,9 +358,8 @@ class RadialOrbitView(context: Context) : View(context) {
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
-            if (!isAttachedToWindow) {
-                frameLoopActive = false
-                updateRequestedFrameRate(high = false)
+            if (!isAttachedToWindow || !windowVisible) {
+                stopFrameLoop()
                 return
             }
             val dt = if (lastFrameNanos == 0L) {
@@ -369,19 +379,16 @@ class RadialOrbitView(context: Context) : View(context) {
 
             if (needsContinuousFrames()) {
                 val needsHighRate = isHighRefreshNeeded()
-                if (needsHighRate != highRateRequested) {
-                    updateRequestedFrameRate(high = needsHighRate)
-                }
+                updateRequestedFrameRate(high = needsHighRate)
                 Choreographer.getInstance().postFrameCallback(this)
             } else {
-                frameLoopActive = false
-                lastFrameNanos = 0L
-                updateRequestedFrameRate(high = false)
+                stopFrameLoop()
             }
         }
     }
 
     private fun updateRequestedFrameRate(high: Boolean) {
+        if (highRateRequested == high) return
         highRateRequested = high
         if (Build.VERSION.SDK_INT >= 35) {
             runCatching {
@@ -506,28 +513,45 @@ class RadialOrbitView(context: Context) : View(context) {
         ensureFrameLoopRunning()
     }
 
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = (visibility == View.VISIBLE)
+        if (windowVisible) {
+            ensureFrameLoopRunning()
+        } else {
+            stopFrameLoop()
+        }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        windowVisible = (windowVisibility == View.VISIBLE)
         lastFrameNanos = 0L
         alpha = 1f
         ensureFrameLoopRunning()
     }
 
     override fun onDetachedFromWindow() {
-        frameLoopActive = false
-        lastFrameNanos = 0L
-        Choreographer.getInstance().removeFrameCallback(frameCallback)
-        updateRequestedFrameRate(high = false)
+        stopFrameLoop()
         super.onDetachedFromWindow()
     }
 
     private fun ensureFrameLoopRunning() {
-        if (!frameLoopActive && isAttachedToWindow) {
+        if (!frameLoopActive && isAttachedToWindow && windowVisible) {
             frameLoopActive = true
             lastFrameNanos = 0L
-            updateRequestedFrameRate(high = true)
+            updateRequestedFrameRate(high = isHighRefreshNeeded())
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }
+    }
+
+    private fun stopFrameLoop() {
+        if (frameLoopActive) {
+            frameLoopActive = false
+            lastFrameNanos = 0L
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
+        updateRequestedFrameRate(high = false)
     }
 
     private fun isHighRefreshNeeded(): Boolean {
@@ -546,8 +570,8 @@ class RadialOrbitView(context: Context) : View(context) {
     }
 
     private fun needsContinuousFrames(): Boolean {
-        // Keep the fluid curved background gradient running smoothly even when idle or stopped.
-        return isAttachedToWindow
+        // Keep the fluid curved background gradient running smoothly while attached & visible.
+        return isAttachedToWindow && windowVisible
     }
 
     private fun stepPhysics(nowMs: Long, dt: Float) {
@@ -585,7 +609,8 @@ class RadialOrbitView(context: Context) : View(context) {
             val fx = fingerLocalX
             val fy = fingerLocalY
 
-            for (i in localSatellites.indices.take(5)) {
+            val satCount = localSatellites.size.coerceAtMost(5)
+            for (i in 0 until satCount) {
                 val sat = localSatellites[i]
                 val staggerDelayMs = i * 22L
                 if (elapsed >= staggerDelayMs && satBloomSprings[i].target < 0.5f) {
@@ -681,12 +706,13 @@ class RadialOrbitView(context: Context) : View(context) {
             cx,
             cy,
             intArrayOf(
-                Color.argb(190, 66, 133, 244),
-                Color.argb(185, 52, 168, 83),
-                Color.argb(190, 251, 188, 5),
-                Color.argb(185, 234, 67, 53),
-                Color.argb(180, 124, 58, 237),
-                Color.argb(190, 66, 133, 244)
+                Color.argb(200, 37, 99, 235),   // Sapphire Cobalt
+                Color.argb(195, 6, 182, 212),   // Cyan-Teal
+                Color.argb(195, 16, 185, 129),  // Emerald
+                Color.argb(195, 245, 158, 11),  // Warm Amber
+                Color.argb(195, 244, 63, 94),   // Coral Rose
+                Color.argb(195, 124, 58, 237),  // Royal Violet
+                Color.argb(200, 37, 99, 235)
             ),
             null
         )
@@ -880,60 +906,49 @@ class RadialOrbitView(context: Context) : View(context) {
         pillClipPath.addRoundRect(pillRect, cornerR, cornerR, Path.Direction.CW)
         canvas.clipPath(pillClipPath)
 
-        // Base deep obsidian velvet (#060910)
+        // Base deep cool-obsidian velvet (#05070E)
         micFillPaint.shader = null
-        micFillPaint.color = Color.rgb(6, 9, 16)
+        micFillPaint.color = Color.rgb(5, 7, 14)
         canvas.drawRoundRect(pillRect, cornerR, cornerR, micFillPaint)
 
-        // Smoothly cycle Google colors (Blue -> Green -> Yellow -> Red/Violet) on curved Lissajous paths
-        val cycle = t * 0.34
-        val wBlue = (0.5 + 0.5 * sin(cycle * 1.0)).toFloat().coerceIn(0.15f, 1f)
-        val wGreen = (0.5 + 0.5 * sin(cycle * 1.0 + 1.57)).toFloat().coerceIn(0.15f, 1f)
-        val wYellow = (0.5 + 0.5 * sin(cycle * 1.0 + 3.14)).toFloat().coerceIn(0.15f, 1f)
-        val wRed = (0.5 + 0.5 * sin(cycle * 1.0 + 4.71)).toFloat().coerceIn(0.15f, 1f)
+        // Smooth cosine-windowed adjacent hues across the zero-khaki 5-stop jewel ring
+        val countF = FALLBACK_BLOB_COUNT.toFloat()
+        val halfF = countF * 0.5f
+        val cycle = ((t * 0.26f) % countF + countF) % countF
+        for (i in 0 until FALLBACK_BLOB_COUNT) {
+            var d = abs(cycle - i.toFloat())
+            if (d > halfF) d = countF - d
+            if (d >= 1.55f) continue
 
-        val r1 = halfW * 1.18f
-        val x1 = cx + sin(t * 0.85).toFloat() * halfW * 0.65f
-        val y1 = cy + cos(t * 1.15 + 0.7).toFloat() * halfH * 0.58f
-        blobMatrix.setScale(r1, r1)
-        blobMatrix.postTranslate(x1, y1)
-        fallbackBlueBlob.setLocalMatrix(blobMatrix)
-        blobPaint.shader = fallbackBlueBlob
-        blobPaint.alpha = (225 * wBlue).toInt()
-        canvas.drawCircle(x1, y1, r1, blobPaint)
+            val weight = (0.5 + 0.5 * cos((d / 1.55f) * PI)).toFloat()
+            val alpha = (232f * weight).toInt().coerceIn(0, 232)
+            if (alpha <= 2) continue
 
-        val r2 = halfW * 1.12f
-        val x2 = cx + cos(t * 0.72 + 1.9).toFloat() * halfW * 0.68f
-        val y2 = cy + sin(t * 1.04 + 1.2).toFloat() * halfH * 0.55f
-        blobMatrix.setScale(r2, r2)
-        blobMatrix.postTranslate(x2, y2)
-        fallbackGreenBlob.setLocalMatrix(blobMatrix)
-        blobPaint.shader = fallbackGreenBlob
-        blobPaint.alpha = (220 * wGreen).toInt()
-        canvas.drawCircle(x2, y2, r2, blobPaint)
+            val r = halfW * (1.10f + 0.14f * weight)
+            val x = cx + sin((t * fallbackFreqX[i] + fallbackPhaseX[i]).toDouble()).toFloat() * halfW * 0.64f
+            val y = cy + cos((t * fallbackFreqY[i] + fallbackPhaseY[i]).toDouble()).toFloat() * halfH * 0.56f
+            blobMatrix.setScale(r, r)
+            blobMatrix.postTranslate(x, y)
+            val shader = fallbackJewelBlobs[i]
+            shader.setLocalMatrix(blobMatrix)
+            blobPaint.shader = shader
+            blobPaint.alpha = alpha
+            canvas.drawCircle(x, y, r, blobPaint)
+        }
 
-        val r3 = halfW * 1.08f
-        val x3 = cx + sin(t * 0.61 + 3.4).toFloat() * halfW * 0.60f
-        val y3 = cy + cos(t * 0.90 + 2.7).toFloat() * halfH * 0.56f
-        blobMatrix.setScale(r3, r3)
-        blobMatrix.postTranslate(x3, y3)
-        fallbackYellowBlob.setLocalMatrix(blobMatrix)
-        blobPaint.shader = fallbackYellowBlob
-        blobPaint.alpha = (210 * wYellow).toInt()
-        canvas.drawCircle(x3, y3, r3, blobPaint)
-
-        val r4 = halfW * 1.08f
-        val x4 = cx + cos(t * 0.68 + 4.8).toFloat() * halfW * 0.58f
-        val y4 = cy + sin(t * 0.96 + 4.1).toFloat() * halfH * 0.54f
-        blobMatrix.setScale(r4, r4)
-        blobMatrix.postTranslate(x4, y4)
-        fallbackRedBlob.setLocalMatrix(blobMatrix)
-        blobPaint.shader = fallbackRedBlob
-        blobPaint.alpha = (215 * wRed).toInt()
-        canvas.drawCircle(x4, y4, r4, blobPaint)
+        // Crisp luminous champagne-amber glint (kept tight & subtle, zero muddy wash)
+        val glintR = halfW * 0.72f
+        val glintX = cx + sin((t * 0.44f + 1.1f).toDouble()).toFloat() * halfW * 0.52f
+        val glintY = cy + cos((t * 0.52f + 0.6f).toDouble()).toFloat() * halfH * 0.44f
+        blobMatrix.setScale(glintR, glintR)
+        blobMatrix.postTranslate(glintX, glintY)
+        fallbackChampagneGlint.setLocalMatrix(blobMatrix)
+        blobPaint.shader = fallbackChampagneGlint
+        blobPaint.alpha = 52
+        canvas.drawCircle(glintX, glintY, glintR, blobPaint)
 
         blobPaint.alpha = 255
-        // Subtle tactile film grain overlay
+        // Lush dual-scale analog film grain overlay
         canvas.drawRoundRect(pillRect, cornerR, cornerR, grainPaint)
 
         canvas.restore()
@@ -953,7 +968,8 @@ class RadialOrbitView(context: Context) : View(context) {
         val cx = localMicCenterX
         val cy = localMicCenterY
 
-        for (i in localSatellites.indices.take(5)) {
+        val satCount = localSatellites.size.coerceAtMost(5)
+        for (i in 0 until satCount) {
             val sat = localSatellites[i]
             val bloom = satBloomSprings[i].value.coerceIn(0f, 1.35f)
             if (bloom <= 0.03f) continue
@@ -1003,7 +1019,12 @@ class RadialOrbitView(context: Context) : View(context) {
                 existingTextAvailable && smartRewriteExistingEnabled -> "Rewrite"
                 else -> "Dictate"
             }
-            val bannerText = "${activeHover.label} · $actionSuffix"
+            if (cachedTooltipStyle != activeHover || cachedTooltipSuffix != actionSuffix) {
+                cachedTooltipStyle = activeHover
+                cachedTooltipSuffix = actionSuffix
+                cachedTooltipText = "${activeHover.label} · $actionSuffix"
+            }
+            val bannerText = cachedTooltipText
             val textW = tooltipTextPaint.measureText(bannerText)
             val padH = dp(13f)
             val pillH = dp(28f)
@@ -1111,6 +1132,21 @@ class RadialOrbitView(context: Context) : View(context) {
         const val IDLE_GRADIENT_FLOW_SPEED = 0.72f
         const val ACTIVE_GRADIENT_FLOW_SPEED = 1.25f
 
+        private const val FALLBACK_BLOB_COUNT = 5
+
+        private fun makeFallbackBlob(r: Int, g: Int, b: Int): RadialGradient {
+            return RadialGradient(
+                0f, 0f, 1f,
+                intArrayOf(
+                    Color.argb(235, r, g, b),
+                    Color.argb(118, r, g, b),
+                    Color.argb(0, r, g, b)
+                ),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+
         internal const val FLUID_PILL_AGSL = """
             uniform float2 uSize;
             uniform float uTime;
@@ -1122,64 +1158,88 @@ class RadialOrbitView(context: Context) : View(context) {
                 return fract((p3.x + p3.y) * p3.z);
             }
 
-            half3 googlePalette(float phase) {
-                float idx = mod(phase, 5.0);
-                half3 cBlue = half3(0.145, 0.455, 0.945);
-                half3 cGreen = half3(0.085, 0.655, 0.365);
-                half3 cYellow = half3(0.955, 0.725, 0.065);
-                half3 cRed = half3(0.915, 0.255, 0.220);
-                half3 cViolet = half3(0.490, 0.285, 0.920);
+            half3 jewelMix(half3 a, half3 b, float t) {
+                half s = half(smoothstep(0.0, 1.0, t));
+                half3 blended = sqrt(max(mix(a * a, b * b, s), half3(0.0001)));
+                half luma = dot(blended, half3(0.2126, 0.7152, 0.0722));
+                return clamp(mix(half3(luma), blended, half(1.18)), 0.0, 1.0);
+            }
 
-                if (idx < 1.0) return mix(cBlue, cGreen, smoothstep(0.0, 1.0, idx));
-                if (idx < 2.0) return mix(cGreen, cYellow, smoothstep(0.0, 1.0, idx - 1.0));
-                if (idx < 3.0) return mix(cYellow, cRed, smoothstep(0.0, 1.0, idx - 2.0));
-                if (idx < 4.0) return mix(cRed, cViolet, smoothstep(0.0, 1.0, idx - 3.0));
-                return mix(cViolet, cBlue, smoothstep(0.0, 1.0, idx - 4.0));
+            // Luminous cool-obsidian jewel spectrum (zero khaki/olive-brown mud at any phase)
+            half3 studioSpectrum(float phase) {
+                float idx = mod(phase, 5.0);
+                half3 cSapphire = half3(0.145, 0.388, 0.922); // #2563EB
+                half3 cCyan     = half3(0.024, 0.714, 0.831); // #06B6D4
+                half3 cEmerald  = half3(0.063, 0.725, 0.506); // #10B981
+                half3 cViolet   = half3(0.486, 0.227, 0.929); // #7C3AED
+                half3 cRose     = half3(0.957, 0.247, 0.369); // #F43F5E
+
+                if (idx < 1.0) return jewelMix(cSapphire, cCyan, idx);
+                if (idx < 2.0) return jewelMix(cCyan, cEmerald, idx - 1.0);
+                if (idx < 3.0) return jewelMix(cEmerald, cViolet, idx - 2.0);
+                if (idx < 4.0) return jewelMix(cViolet, cRose, idx - 3.0);
+                return jewelMix(cRose, cSapphire, idx - 4.0);
+            }
+
+            half3 screenLift(half3 dst, half3 src, float amount) {
+                half a = half(clamp(amount, 0.0, 1.0));
+                half3 screened = half3(1.0) - (half3(1.0) - dst) * (half3(1.0) - src * a);
+                return mix(dst, screened, half(0.76));
             }
 
             half4 main(float2 fragCoord) {
-                float2 uv = fragCoord / max(uSize, float2(1.0));
+                float2 safeSize = max(uSize, float2(1.0));
+                float2 uv = fragCoord / safeSize;
                 float2 p = uv * 2.0 - 1.0;
-                float aspect = uSize.x / max(uSize.y, 1.0);
+                float aspect = safeSize.x / safeSize.y;
                 p.x *= aspect;
 
                 float t = uTime;
 
-                // Domain-warped organic S-curves matching the fluid Gemini aurora
+                // Domain-warped organic S-curves across the obsidian-prismatic capsule
                 float2 q = p;
-                q.x += 0.42 * sin(p.y * 2.1 + t * 0.75) + 0.20 * cos(p.x * 1.6 - t * 0.55);
-                q.y += 0.38 * cos(p.x * 1.9 - t * 0.68) + 0.18 * sin(p.y * 2.3 + t * 0.60);
+                q.x += 0.42 * sin(p.y * 2.1 + t * 0.72) + 0.20 * cos(p.x * 1.6 - t * 0.54);
+                q.y += 0.38 * cos(p.x * 1.9 - t * 0.65) + 0.18 * sin(p.y * 2.3 + t * 0.58);
 
-                float cycle = t * 0.34;
-                half3 cPrimary = googlePalette(cycle);
-                half3 cSecondary = googlePalette(cycle + 1.15);
-                half3 cAccent = googlePalette(cycle + 2.35);
+                float cycle = t * 0.28;
+                half3 cPrimary = studioSpectrum(cycle);
+                half3 cSecondary = studioSpectrum(cycle + 0.85);
+                half3 cAccent = studioSpectrum(cycle + 1.65);
 
-                // Billowing curved aurora plumes drifting over a deep obsidian velvet base
-                float2 p1 = float2(0.88 * sin(t * 0.54), 0.52 * cos(t * 0.71));
-                float2 p2 = float2(0.92 * cos(t * 0.46 + 2.0), 0.48 * sin(t * 0.63 + 1.1));
-                float2 p3 = float2(0.74 * sin(t * 0.39 + 4.1), 0.46 * sin(t * 0.59 + 2.7));
+                // Billowing curved aurora plumes drifting over a deep cool-obsidian base (#05070E)
+                float2 p1 = float2(0.88 * sin(t * 0.52), 0.52 * cos(t * 0.69));
+                float2 p2 = float2(0.92 * cos(t * 0.44 + 2.0), 0.48 * sin(t * 0.61 + 1.1));
+                float2 p3 = float2(0.74 * sin(t * 0.37 + 4.1), 0.46 * sin(t * 0.57 + 2.7));
 
-                float b1 = exp(-dot(q - p1, q - p1) * 0.92);
-                float b2 = exp(-dot(q - p2, q - p2) * 1.05);
-                float b3 = exp(-dot(q - p3, q - p3) * 1.25);
+                float b1 = exp(-dot(q - p1, q - p1) * 0.90);
+                float b2 = exp(-dot(q - p2, q - p2) * 1.02);
+                float b3 = exp(-dot(q - p3, q - p3) * 1.20);
 
-                half3 obsidian = half3(0.025, 0.035, 0.065);
+                half3 obsidian = half3(0.020, 0.027, 0.055);
                 half3 col = obsidian;
-                col = mix(col, cPrimary, clamp(b1 * 0.95, 0.0, 1.0));
-                col = mix(col, cSecondary, clamp(b2 * 0.85, 0.0, 1.0));
-                col = mix(col, cAccent, clamp(b3 * 0.55, 0.0, 1.0));
+                col = mix(col, cPrimary, half(clamp(b1 * 0.94, 0.0, 1.0)));
+                col = screenLift(col, cSecondary, b2 * 0.82);
+                col = screenLift(col, cAccent, b3 * 0.60);
+
+                // Subtle luminous Champagne-Amber specular glint capped tight so pill stays crisp & jewel-bright
+                float2 pWarm = float2(0.70 * sin(t * 0.42 + 1.1), 0.42 * cos(t * 0.54 + 0.6));
+                float warmGlint = exp(-dot(q - pWarm, q - pWarm) * 2.4);
+                half3 cChampagne = half3(0.980, 0.776, 0.463);
+                col = screenLift(col, cChampagne, min(warmGlint * (0.14 + 0.06 * uActive), 0.20));
 
                 // Soft curved silk highlight ridge gently lifted when listening/active
-                float ribbon = exp(-pow(q.y - 0.36 * sin(q.x * 1.75 + t * 0.85), 2.0) * 5.0);
+                float ribbonDelta = q.y - 0.36 * sin(q.x * 1.75 + t * 0.85);
+                float ribbon = exp(-(ribbonDelta * ribbonDelta) * 5.0);
                 float auroraEnergy = clamp(b1 + b2 * 0.8 + b3 * 0.5, 0.0, 1.0);
-                col += cPrimary * half(ribbon * (0.10 + 0.08 * uActive));
+                col += cSecondary * half(ribbon * (0.10 + 0.09 * uActive));
 
-                // Anti-banded fine stippled film grain
-                float fineGrain = grainHash(floor(fragCoord * 0.85)) - 0.5;
-                float softGrain = grainHash(floor(fragCoord * 0.42) + 17.3) - 0.5;
-                float grain = fineGrain * 0.65 + softGrain * 0.35;
-                col += half3(grain) * half(0.085 + 0.055 * auroraEnergy);
+                // Lush dual-scale analog film grain weighted for velvety obsidian + luminous mids
+                float fineGrain = grainHash(floor(fragCoord * 0.92)) - 0.5;
+                float softGrain = grainHash(floor(fragCoord * 0.38) + 23.7) - 0.5;
+                float grain = fineGrain * 0.60 + softGrain * 0.40;
+                float luma = dot(float3(col), float3(0.2126, 0.7152, 0.0722));
+                float grainMask = clamp(0.74 + 0.44 * (1.0 - abs(luma * 2.0 - 0.72)), 0.55, 1.18);
+                col += half3(grain * (0.088 + 0.056 * auroraEnergy) * grainMask);
 
                 return half4(clamp(col, 0.0, 1.0), 1.0);
             }

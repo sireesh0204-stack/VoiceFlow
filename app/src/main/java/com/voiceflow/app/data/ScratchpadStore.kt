@@ -81,6 +81,16 @@ object ScratchpadReducer {
     fun delete(existing: List<ScratchpadNote>, id: String): List<ScratchpadNote> =
         existing.filterNot { it.id == id }
 
+    fun restore(
+        existing: List<ScratchpadNote>,
+        note: ScratchpadNote
+    ): List<ScratchpadNote> {
+        if (note.text.isBlank()) return existing
+        return (listOf(note) + existing.filterNot { it.id == note.id })
+            .sortedByDescending { it.createdEpochMs }
+            .take(MAX_NOTES)
+    }
+
     fun clearAll(): List<ScratchpadNote> = emptyList()
 }
 
@@ -120,6 +130,13 @@ class ScratchpadStore(
     @Synchronized
     fun delete(id: String) {
         val updated = ScratchpadReducer.delete(_notes.value, id)
+        _notes.value = updated
+        persist(updated)
+    }
+
+    @Synchronized
+    fun restoreNote(note: ScratchpadNote) {
+        val updated = ScratchpadReducer.restore(_notes.value, note)
         _notes.value = updated
         persist(updated)
     }
